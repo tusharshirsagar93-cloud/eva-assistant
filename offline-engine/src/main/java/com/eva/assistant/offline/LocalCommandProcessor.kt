@@ -3,6 +3,7 @@ package com.eva.assistant.offline
 import com.eva.assistant.core.ai.AccessibilityCommand
 import com.eva.assistant.core.ai.AutomationRequest
 import com.eva.assistant.core.ai.EvaActionTagParser
+import com.eva.assistant.core.ai.EvaLanguageDetector
 import com.eva.assistant.core.ai.EvaUrlResolver
 import com.eva.assistant.core.ai.OfflineAiEngine
 import com.eva.assistant.core.ai.OfflineResponse
@@ -134,7 +135,7 @@ class LocalCommandProcessor @Inject constructor(
                 val query = cleaned
                     .replace(
                         Regex(
-                            "(?i)(ab\\s+ye\\s+chhodo|ye\\s+chhodo|chhodo|chodo|ek\\s+kaam\\s+karo|एक\\s+काम\\s+करो|please|search\\s+youtube\\s+for|youtube\\s+par|youtube\\s+pe|search\\s+on\\s+youtube|यूट्यूब\\s+पर|youtube|यूट्यूब|search\\s+karo|search|chalao|dikhao|kholo|open|lagao|bajao|sunao|play|खोलो|चलाओ|दिखाओ|बजाओ|wala\\s+song|wala\\s+gana|wala|for)"
+                            "(?i)(ab\\s+ye\\s+chhodo|ye\\s+chhodo|chhodo|chodo|ek\\s+kaam\\s+karo|एक\\s+काम\\s+करो|please|search\\s+youtube\\s+for|youtube\\s+par|youtube\\s+pe|search\\s+on\\s+youtube|यूट्यूब\\s+पर|на\\s+ютубе|в\\s+ютубе|на\\s+youtube|youtube|यूट्यूब|ютубе|ютуб|search\\s+karo|search|chalao|dikhao|kholo|open|lagao|bajao|sunao|play|खोलो|चलाओ|दिखाओ|बजाओ|открой|включи|поставь|найди|wala\\s+song|wala\\s+gana|wala|for)"
                         ),
                         ""
                     )
@@ -148,12 +149,13 @@ class LocalCommandProcessor @Inject constructor(
             }
 
             lower.contains("open my settings") || lower.contains("open settings") ||
-                lower.contains("settings kholo") || lower.contains("सेटिंग्स खोलो") -> {
+                lower.contains("settings kholo") || lower.contains("सेटिंग्स खोलो") ||
+                lower.contains("открой настройки") || lower == "настройки" -> {
                 val section = when {
-                    lower.contains("wifi") || lower.contains("wi-fi") -> "wifi"
-                    lower.contains("bluetooth") -> "bluetooth"
-                    lower.contains("battery") -> "battery"
-                    lower.contains("accessibility") -> "accessibility"
+                    lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("вайфай") -> "wifi"
+                    lower.contains("bluetooth") || lower.contains("блютуз") -> "bluetooth"
+                    lower.contains("battery") || lower.contains("батаре") -> "battery"
+                    lower.contains("accessibility") || lower.contains("доступност") -> "accessibility"
                     else -> null
                 }
                 AutomationRequest.OpenSettings(section)
@@ -184,13 +186,15 @@ class LocalCommandProcessor @Inject constructor(
                 lower.contains("volume kam") || lower.contains("volume down") || lower.contains("уменьши громкость") || lower.contains("тише") ->
                 AutomationRequest.AdjustVolume(VolumeDirection.DOWN)
 
-            lower.contains("mute") && lower.contains("volume") ->
+            lower.contains("mute") && lower.contains("volume") ||
+                lower.contains("выключи звук") || lower.contains("без звука") ->
                 AutomationRequest.AdjustVolume(VolumeDirection.MUTE)
 
             lower.contains("save a note") || lower.startsWith("save note") ||
-                lower.startsWith("note ") || lower.contains("note save") -> {
+                lower.startsWith("note ") || lower.contains("note save") ||
+                lower.contains("сохрани заметку") || lower.contains("запиши заметку") || lower.startsWith("заметка ") -> {
                 val content = cleaned
-                    .replace(Regex("(?i)(save a note|save note|note save karo|note)[:\\s]*"), "")
+                    .replace(Regex("(?i)(save a note|save note|note save karo|note|сохрани заметку|запиши заметку|заметка)[:\\s]*"), "")
                     .trim()
                     .ifBlank { "Quick note from Boss" }
                 val title = content.split(" ").take(5).joinToString(" ")
@@ -198,33 +202,35 @@ class LocalCommandProcessor @Inject constructor(
             }
 
             lower.contains("reminder") || lower.contains("remind me") ||
-                lower.contains("yaad dilana") -> {
+                lower.contains("yaad dilana") || lower.contains("напомни") || lower.contains("напоминание") -> {
                 val title = cleaned
-                    .replace(Regex("(?i)(create a reminder for tomorrow|create reminder|set reminder|remind me to|reminder)[:\\s]*"), "")
+                    .replace(Regex("(?i)(create a reminder for tomorrow|create reminder|set reminder|remind me to|reminder|создай напоминание|поставь напоминание|напомни мне|напомни|напоминание)[:\\s]*"), "")
                     .trim()
                     .ifBlank { "Follow-up task" }
                 AutomationRequest.CreateReminder(title = title)
             }
 
-            lower.contains("whatsapp") && (lower.contains("draft") || lower.contains("message") || lower.contains("send")) -> {
+            (lower.contains("whatsapp") || lower.contains("ватсап")) &&
+                (lower.contains("draft") || lower.contains("message") || lower.contains("send") || lower.contains("напиши") || lower.contains("сообщение") || lower.contains("отправь")) -> {
                 val msg = cleaned
-                    .replace(Regex("(?i)(draft a whatsapp message|whatsapp message|send whatsapp)[:\\s]*"), "")
+                    .replace(Regex("(?i)(draft a whatsapp message|whatsapp message|send whatsapp|напиши в ватсап|отправь в ватсап|сообщение в ватсап|ватсап)[:\\s]*"), "")
                     .trim()
                     .ifBlank { "Hello from EVA" }
                 AutomationRequest.DraftWhatsApp(recipient = null, message = msg)
             }
 
             lower.startsWith("search for ") || lower.startsWith("search ") ||
-                lower.contains("google search") || lower.endsWith(" search karo") -> {
+                lower.contains("google search") || lower.endsWith(" search karo") ||
+                lower.startsWith("найди ") || lower.startsWith("поищи ") -> {
                 val query = cleaned
-                    .replace(Regex("(?i)(^search for|^search|^google search|search karo$)"), "")
+                    .replace(Regex("(?i)(^search for|^search|^google search|search karo$|^найди|^поищи)"), "")
                     .trim()
                 if (query.isNotEmpty()) AutomationRequest.WebSearch(query) else null
             }
 
-            lower.startsWith("find file ") || lower.contains("search file") -> {
+            lower.startsWith("find file ") || lower.contains("search file") || lower.startsWith("найди файл ") -> {
                 val query = cleaned
-                    .replace(Regex("(?i)(find file|search file|local file)[:\\s]*"), "")
+                    .replace(Regex("(?i)(find file|search file|local file|найди файл)[:\\s]*"), "")
                     .trim()
                 if (query.isNotEmpty()) AutomationRequest.SearchLocalFiles(query) else null
             }
@@ -237,9 +243,10 @@ class LocalCommandProcessor @Inject constructor(
         input: String,
         language: EvaLanguage
     ): OfflineResponse {
+        val detected = EvaLanguageDetector.detect(input, language)
         val action = parseAutomationCommand(input)
         if (action != null) {
-            val result = actionExecutor.execute(action, userConfirmed = false)
+            val result = actionExecutor.execute(action, userConfirmed = false, languageCode = detected.code)
             return OfflineResponse(
                 replyText = result.message,
                 handledAsAction = result.success,
@@ -249,33 +256,45 @@ class LocalCommandProcessor @Inject constructor(
 
         val lower = input.lowercase(Locale.ROOT)
         val reply = when {
-            lower.contains("hello") || lower.contains("hi") || lower.contains("namaste") || lower.contains("hey eva") || lower.contains("привет") || lower.contains("здравствуй") ->
-                when (language) {
-                    EvaLanguage.HINDI -> "Ji Boss, main taiyaar hoon! Abhi offline mode chal raha hai — aap apps open, YouTube play, notes save, reminder ya time check kar sakte hain."
-                    EvaLanguage.HINGLISH -> "Yes Boss, I'm ready! Abhi offline mode active hai. Aap local commands jaise YouTube play, open app, close app, save note, ya navigation bol sakte hain."
-                    EvaLanguage.ENGLISH -> "Yes Boss, I'm ready! I'm currently in offline mode, so I can help with device commands, YouTube playback, notes, reminders, volume, and navigation."
-                    EvaLanguage.RUSSIAN -> "Да, Босс, я готова! Сейчас включён офлайн-режим, но я могу открыть приложения, включить YouTube, сохранить заметку или подсказать время и дату."
+            lower.contains("hello") || lower.contains("hi") || lower.contains("namaste") || lower.contains("hey eva") ||
+                lower.contains("привет") || lower.contains("здравствуй") || lower.contains("добрый") || lower.contains("доброе") ->
+                when (detected.code) {
+                    "ru" -> "Да, Босс, я готова! Сейчас включён локальный режим: я могу открыть приложения, включить YouTube, сохранить заметку или подсказать время."
+                    "hi" -> "जी बॉस, मैं तैयार हूँ! अभी लोकल मोड चालू है — आप ऐप्स खोलने, YouTube चलाने, नोट्स, अलार्म या समय पूछ सकते हैं।"
+                    "mr" -> "हो बॉस, मी तयार आहे! सध्या लोकल मोड चालू आहे — तुम्ही अ‍ॅप्स उघडणे, YouTube, नोट्स, अलार्म किंवा वेळ विचारू शकता."
+                    "gu" -> "હા બોસ, હું તૈયાર છું! અત્યારે લોકલ મોડ ચાલુ છે — તમે એપ્સ ખોલવા, YouTube, નોટ્સ કે સમય પૂછી શકો છો."
+                    "hinglish" -> "Ji Boss, main taiyaar hoon! Abhi local mode active hai — aap apps open, YouTube play, alarm, notes ya navigation bol sakte hain."
+                    else -> "Yes Boss, I'm ready! Local device mode is active — I can open apps, play YouTube, set alarms, save notes, adjust volume, or navigate."
                 }
-            lower.contains("who are you") || lower.contains("tum kaun ho") ->
-                "I'm EVA — your Enhanced Virtual Assistant, Boss. Currently running offline on-device."
+            lower.contains("who are you") || lower.contains("tum kaun ho") || lower.contains("кто ты") ->
+                when (detected.code) {
+                    "ru" -> "Я EVA — ваш персональный голосовой ассистент, Босс. Сейчас работаю локально на устройстве."
+                    "hi" -> "मैं EVA हूँ — आपकी पर्सनल असिस्टेंट, बॉस। अभी मैं आपके डिवाइस पर लोकल मोड में काम कर रही हूँ।"
+                    "hinglish" -> "Main EVA hoon — aapki personal AI assistant, Boss. Abhi device par local mode active hai."
+                    else -> "I'm EVA — your Enhanced Virtual Assistant, Boss. Currently running locally on your device."
+                }
             else ->
-                when (language) {
-                    EvaLanguage.HINDI -> "Boss, abhi internet uplabdh nahi hai isliye Gemini cloud AI offline hai. Lekin main local commands (time, date, YouTube play, notes, reminders, app launch, volume) turant kar sakti hoon."
-                    EvaLanguage.HINGLISH -> "बॉस, अभी इंटरनेट नहीं है इसलिए Gemini cloud AI बंद है। पर मैं offline commands जैसे YouTube play, open app, note, reminder, time या navigation कर सकती हूँ।"
-                    EvaLanguage.ENGLISH -> "Boss, I'm currently offline, so Gemini cloud intelligence isn't available without internet. I can still run local commands like YouTube play, opening apps, saving notes, setting reminders, adjusting volume, or navigation."
-                    EvaLanguage.RUSSIAN -> "Босс, сейчас нет подключения к интернету, поэтому облачный ИИ Gemini недоступен. Но я могу выполнить локальные команды: время, дата, YouTube, заметки и запуск приложений."
+                when (detected.code) {
+                    "ru" -> "Босс, локальный ИИ-сервер сейчас не отвечает. Я всё равно могу выполнить команды устройства: время, дата, будильник, YouTube, заметки и навигация."
+                    "hi" -> "बॉस, लोकल AI सर्वर अभी जवाब नहीं दे रहा है, लेकिन मैं डिवाइस कमांड्स जैसे समय, तारीख, अलार्म, YouTube, नोट्स और नेविगेशन तुरंत कर सकती हूँ।"
+                    "mr" -> "बॉस, लोकल AI सर्व्हर सध्या उपलब्ध नाही, पण मी वेळ, तारीख, अलार्म, YouTube, नोट्स आणि नेव्हिगेशन लगेच करू शकते."
+                    "gu" -> "બોસ, લોકલ AI સર્વર અત્યારે ઉપલબ્ધ નથી, પણ હું સમય, તારીખ, અલાર્મ, YouTube, નોટ્સ અને નેવિગેશન તરત કરી શકું છું."
+                    "ta" -> "பாஸ், லோக்கல் AI சர்வர் இப்போது பதிலளிக்கவில்லை, ஆனால் நேரம், தேதி, அலாரம், YouTube மற்றும் ஆப்ஸ் திறக்க முடியும்."
+                    "te" -> "బాస్, లోకల్ AI సర్వర్ ఇప్పుడు అందుబాటులో లేదు, కానీ నేను సమయం, తేదీ, అలారం, YouTube మరియు యాప్స్ ఓపెన్ చేయగలను."
+                    "hinglish" -> "Boss, local AI server (port 8765) abhi respond nahi kar raha hai. Lekin main local commands jaise alarm, time, date, YouTube play, notes aur navigation turant kar sakti hoon."
+                    else -> "Boss, the local AI engine isn't responding right now, but I can still handle device commands like alarms, YouTube playback, opening apps, notes, reminders, volume, and navigation."
                 }
         }
         return OfflineResponse(replyText = reply, handledAsAction = false)
     }
 
     // ---------------------------------------------------------------------
-    // Alarm ("8:30 ka alarm set karo", "alarm 8:30 baje ka lagao")
+    // Alarm ("8:30 ka alarm set karo", "mere liye alarm set karo")
     // ---------------------------------------------------------------------
 
     private fun parseAlarmCommand(cleaned: String, lower: String): AutomationRequest.SetAlarm? {
         val mentionsAlarm = listOf(
-            "alarm", "अलार्म", "будильник"
+            "alarm", "अलार्म", "बुдильник"
         ).any { lower.contains(it) }
         if (!mentionsAlarm) return null
 
@@ -284,23 +303,31 @@ class LocalCommandProcessor @Inject constructor(
             listOf("open", "kholo", "खोलो", "открой", "launch").any { lower.contains(it) }
         if (opensClockOnly) return null
 
-        val timeText = extractTimeFragment(cleaned) ?: return null
-        val parsed = EvaActionTagParser.parseClockTime(timeText) ?: return null
-        val label = extractAlarmLabel(cleaned)
+        val label = extractAlarmLabel(cleaned).takeIf { it != "EVA Alarm" }
+        val timeText = extractTimeFragment(cleaned) ?: return AutomationRequest.SetAlarm(
+            hour = null,
+            minute = null,
+            label = label
+        )
+        val parsed = EvaActionTagParser.parseClockTime(timeText) ?: return AutomationRequest.SetAlarm(
+            hour = null,
+            minute = null,
+            label = label
+        )
         return AutomationRequest.SetAlarm(parsed.first, parsed.second, label)
     }
 
     private fun extractTimeFragment(text: String): String? {
         val match = Regex(
-            "(?i)(\\d{1,2}\\s*[:.\\s]\\s*\\d{1,2}\\s*(?:am|pm|a\\.m|p\\.m)?|\\d{1,2}\\s*(?:am|pm|baje|बजे|часов|утра|вечера|subah|shaam|raat))"
+            "(?i)(\\d{1,2}\\s*[:.\\s]\\s*\\d{1,2}\\s*(?:am|pm|a\\.m|p\\.m)?|\\d{1,2}\\s*(?:am|pm|baje|बजे|часов|часа|час|утра|дня|вечера|ночи|subah|shaam|raat))"
         ).find(text)
         return match?.value?.trim()
     }
 
     private fun extractAlarmLabel(text: String): String {
         val label = text
-            .replace(Regex("(?i)(set|lagao|lagado|laga\\s*do|create|make|ka|ki|ke|for|at|please|karo|kar\\s*do)"), " ")
-            .replace(Regex("(?i)(alarm|अलार्म|будильник|clock|baje|बजे|am|pm|subah|shaam|raat|утра|вечера)"), " ")
+            .replace(Regex("(?i)(set|lagao|lagado|laga\\s*do|rakho|rakh\\s*do|banao|create|make|ka|ki|ke|for|at|please|karo|kar\\s*do|mere|mera|meri|liye|mujhe|करो|रखो|लगाओ|बनाओ|मेरे|लिए|मुझे|поставь|установи|включи|мне|будильник)"), " ")
+            .replace(Regex("(?i)(alarm|अलार्म|будильник|clock|baje|बजे|am|pm|subah|shaam|raat|утра|дня|вечера|ночи|часов|часа|an|the|my)"), " ")
             .replace(Regex("\\d{1,2}\\s*[:.]?\\s*\\d{0,2}"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -364,7 +391,7 @@ class LocalCommandProcessor @Inject constructor(
 
     private fun parseScreenPlanCommand(cleaned: String, lower: String): AutomationRequest.RunScreenPlan? {
         val hasChain = listOf(
-            " and ", " aur ", " phir ", " uske baad ", " ke baad ", " then ", " और ", " потом ", " затем "
+            " and ", " aur ", " phir ", " uske baad ", " ke baad ", " then ", " और ", " и ", " потом ", " затем "
         ).any { lower.contains(it) }
         if (!hasChain) return null
 
@@ -395,7 +422,8 @@ class LocalCommandProcessor @Inject constructor(
         } else {
             val appName = before
                 .replace(Regex("(?i)(open|kholo|khol do|launch|открой|खोलो)"), " ")
-                .replace(Regex("(?i)\\b(and|aur|phir|then|ke baad|uske baad|और)\\b"), " ")
+                .replace(Regex("(?i)\\b(and|aur|phir|then|ke baad|uske baad|और|потом|затем)\\b"), " ")
+                .replace(Regex("(?i)(^|\\s)и(\\s|$)"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (appName.isBlank()) return null
@@ -411,7 +439,10 @@ class LocalCommandProcessor @Inject constructor(
     }
 
     private companion object {
-        val ALARM_LABEL_FILLERS = setOf("ka", "ki", "ke", "ko", "mein", "me", "par", "baje", "bajay", "the", "for", "please")
+        val ALARM_LABEL_FILLERS = setOf(
+            "ka", "ki", "ke", "ko", "mein", "me", "par", "baje", "bajay",
+            "the", "for", "please", "mere", "mera", "meri", "liye", "mujhe", "set", "на", "в"
+        )
     }
 
     private fun parseNotificationCommand(lower: String): AutomationRequest.ReadNotifications? {

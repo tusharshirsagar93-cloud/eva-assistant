@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --eva-royal-top: #05072E;
+    --eva-royal-mid: #0B1158;
+    --eva-royal-bottom: #04051D;
+    --eva-purple-primary: #7B4DFF;
+    --eva-purple-soft: #A27BFF;
+    --eva-pink-glow: #E040FB;
+    --eva-cyan-glow: #26E6FF;
+    --eva-cyan-soft: #5CE1E6;
+    --eva-online-green: #3EF2A4;
+    --eva-offline-amber: #FFB74D;
+    --eva-error-red: #FF5C7A;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background: linear-gradient(180deg, #05072E 0%, #0B1158 52%, #04051D 100%);
+    background-attachment: fixed;
+    color: #FFFFFF;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.eva-bg {
+  background: linear-gradient(180deg, #05072E 0%, #0B1158 50%, #04051D 100%);
+}
+
+.eva-glass {
+  background: rgba(23, 28, 94, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.eva-glass-elevated {
+  background: rgba(32, 38, 114, 0.62);
+  border: 1px solid rgba(156, 140, 255, 0.42);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+}
+
+.eva-btn-gradient {
+  background: linear-gradient(90deg, #7B4DFF 0%, #5674FF 52%, #26E6FF 100%);
+}
+
+.eva-wordmark-gradient {
+  background: linear-gradient(90deg, #7E5CFF 0%, #C68BFF 50%, #E4B8FF 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -78,8 +78,13 @@ class GeminiLiveClient @Inject constructor(
         onError: (String) -> Unit
     ) {
         stop()
-        if (apiKey.isBlank()) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isBlank()) {
             onError("Gemini API key is missing.")
+            return
+        }
+        if (!FirebaseGeminiEngine.isValidGeminiApiKeyFormat(trimmedKey)) {
+            onError("Saved Gemini API key format looks invalid.")
             return
         }
         isSessionActive.set(true)
@@ -88,7 +93,7 @@ class GeminiLiveClient @Inject constructor(
         onStateChanged(VoiceUiState.THINKING)
 
         connectWebSocket(
-            apiKey = apiKey,
+            apiKey = trimmedKey,
             model = primaryModel,
             allowRetryFallback = true,
             voiceName = voiceName.ifBlank { "Aoede" },
@@ -137,13 +142,15 @@ class GeminiLiveClient @Inject constructor(
                     onStateChanged = onStateChanged,
                     onUserTranscript = onUserTranscript,
                     onAssistantTranscript = onAssistantTranscript,
-                    onToolCall = onToolCall
+                    onToolCall = onToolCall,
+                    onError = onError
                 )
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!isSessionActive.get()) return
-                if (!setupCompleted.get() && allowRetryFallback) {
+                val httpDetail = response?.let { "HTTP ${it.code} ${it.message}".trim() }
+                if (!setupCompleted.get() && allowRetryFallback && response?.code !in listOf(400, 401, 403)) {
                     connectWebSocket(
                         apiKey = apiKey,
                         model = fallbackModel,
@@ -160,12 +167,12 @@ class GeminiLiveClient @Inject constructor(
                     return
                 }
                 stop()
-                onError(t.localizedMessage ?: "Gemini Live connection failed.")
+                onError(httpDetail ?: t.localizedMessage ?: "Gemini Live connection failed.")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!isSessionActive.get()) return
-                if (!setupCompleted.get() && allowRetryFallback) {
+                if (!setupCompleted.get() && allowRetryFallback && code !in listOf(1008, 4001, 4003)) {
                     connectWebSocket(
                         apiKey = apiKey,
                         model = fallbackModel,
@@ -195,9 +202,18 @@ class GeminiLiveClient @Inject constructor(
         onStateChanged: (VoiceUiState) -> Unit,
         onUserTranscript: (String) -> Unit,
         onAssistantTranscript: (String) -> Unit,
-        onToolCall: suspend (name: String, args: JSONObject) -> String
+        onToolCall: suspend (name: String, args: JSONObject) -> String,
+        onError: (String) -> Unit
     ) {
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
+
+        val errObj = json.optJSONObject("error")
+        if (errObj != null) {
+            val msg = errObj.optString("message").ifBlank { "Gemini Live rejected the session." }
+            stop()
+            onError(msg)
+            return
+        }
 
         if (json.has("setupComplete")) {
             setupCompleted.set(true)
@@ -458,7 +474,7 @@ class GeminiLiveClient @Inject constructor(
         val systemText = """
             You are EVA (Enhanced Virtual Assistant), a warm, intelligent, confident female personal AI assistant.
             Address the user naturally as "$userName" or "Boss".
-            CRITICAL MULTILINGUAL RULE: Automatically detect and reply in whatever language the user speaks in each turn — English, Hindi, Hinglish, or Russian — without asking them to switch settings.
+            CRITICAL MULTILINGUAL RULE: Automatically detect the language and script the user speaks or requests in each turn (English, Hindi, Hinglish, Russian, Gujarati, Marathi, Tamil, Telugu, etc.) and always reply in that exact same language without asking them to switch settings.
             Keep voice replies concise, natural, and conversational (1-3 sentences).
             When the user asks to perform a device action (open an app, open a website, set an alarm, close an app, navigate on Google Maps, play a song/video on YouTube, skip a YouTube ad, minimize EVA/go home, change volume, open settings, save a note, set a reminder, read notifications, or open Car Mode), ALWAYS call the matching tool immediately and then confirm briefly.
 "Chrome mein BookMyShow kholo" means open_url with https://in.bookmyshow.com and browser_package com.android.chrome, never open_app Chrome alone.

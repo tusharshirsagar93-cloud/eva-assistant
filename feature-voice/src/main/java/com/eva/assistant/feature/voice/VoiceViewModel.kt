@@ -6,6 +6,8 @@ import com.eva.assistant.core.ai.AccessibilityCommand
 import com.eva.assistant.core.ai.AutomationRequest
 import com.eva.assistant.core.ai.EvaActionTagParser
 import com.eva.assistant.core.ai.EvaAccessibilityBridge
+import com.eva.assistant.core.ai.EvaLanguageDetector
+import com.eva.assistant.core.ai.EvaMicCoordinator
 import com.eva.assistant.core.ai.VolumeDirection
 import com.eva.assistant.ai.gemini.GeminiLiveClient
 import com.eva.assistant.core.data.ai.EvaAiRouter
@@ -21,6 +23,7 @@ import com.eva.assistant.core.model.UserPreferences
 import com.eva.assistant.core.model.VoiceUiState
 import com.eva.assistant.feature.automation.SafeActionExecutor
 import com.eva.assistant.offline.LocalCommandProcessor
+import com.eva.assistant.voice.CarMediaAction
 import com.eva.assistant.voice.EvaAudioFocusManager
 import com.eva.assistant.voice.EvaSpeechRecognizer
 import com.eva.assistant.voice.EvaTextToSpeech
@@ -78,6 +81,9 @@ class VoiceViewModel @Inject constructor(
     private var queryJob: Job? = null
     private var hasAutoStarted = false
     private var awaitingMapDestination = false
+    private var awaitingAlarmTime = false
+    private var pendingAlarmLabel: String? = null
+    private var consecutiveSpeechErrors = 0
 
     init {
         // When a hands-free screen plan finishes, hand the mic back to the user.
@@ -133,6 +139,12 @@ class VoiceViewModel @Inject constructor(
 
     fun ensureLiveListening() {
         isCarAudioConnected.value = audioFocusManager.isCarOrBluetoothAudioConnected()
+        audioFocusManager.startCarMediaSession { action ->
+            when (action) {
+                CarMediaAction.TOGGLE_MIC -> onMicButtonPressed()
+                CarMediaAction.SKIP_AD -> runQuickAutomation(AutomationRequest.SkipAd)
+            }
+        }
         if (hasAutoStarted) return
         hasAutoStarted = true
         continuousMode.value = true
@@ -243,8 +255,15 @@ class VoiceViewModel @Inject constructor(
     fun startListeningInternal() {
         restartJob?.cancel()
         listenJob?.cancel()
+        EvaMicCoordinator.acquireForegroundMic()
         listenJob = viewModelScope.launch {
             isCarAudioConnected.value = audioFocusManager.isCarOrBluetoothAudioConnected()
+            audioFocusManager.startCarMediaSession { action ->
+                when (action) {
+                    CarMediaAction.TOGGLE_MIC -> onMicButtonPressed()
+                    CarMediaAction.SKIP_AD -> runQuickAutomation(AutomationRequest.SkipAd)
+                }
+            }
             val prefs = preferencesRepository.preferencesFlow.first()
             val online = networkMonitor.isCurrentlyOnline()
             val canUseLive = prefs.geminiApiKey.isNotBlank() &&
@@ -261,21 +280,27 @@ class VoiceViewModel @Inject constructor(
             speechRecognizer.startListening(
                 language = prefs.preferredLanguage,
                 preferOffline = preferOffline,
+                allowOnlineFallback = prefs.connectionMode != EvaConnectionMode.OFFLINE_ONLY && online,
                 onResult = { spoken ->
+                    consecutiveSpeechErrors = 0
                     transcript.value = spoken
                     handleSpokenQuery(spoken)
                 },
                 onError = { errMsg ->
                     val isPermissionError = errMsg.contains("permission", ignoreCase = true)
-                    val isBusy = errMsg.contains("busy", ignoreCase = true)
-                    val isReconnecting = errMsg.contains("Reconnecting mic", ignoreCase = true)
-                    val isTimeoutOrNoMatch = errMsg.contains("Didn't catch", ignoreCase = true) ||
-                        errMsg.contains("timed out", ignoreCase = true)
-                    if (!isTimeoutOrNoMatch && !isReconnecting && !isBusy) {
+                    val isTransient = errMsg.contains("busy", ignoreCase = true) ||
+                        errMsg.contains("Reconnecting mic", ignoreCase = true) ||
+                        errMsg.contains("Didn't catch", ignoreCase = true) ||
+                        errMsg.contains("timed out", ignoreCase = true) ||
+                        errMsg.contains("offline pack", ignoreCase = true) ||
+                        errMsg.contains("Speech error", ignoreCase = true)
+                    if (!isTransient) {
                         assistantReply.value = errMsg
                     }
                     if (continuousMode.value && voiceState.value != VoiceUiState.PAUSED && !isPermissionError) {
-                        scheduleContinuousRestart(if (isBusy || isReconnecting) 1500L else 900L)
+                        consecutiveSpeechErrors += 1
+                        val backoffMs = minOf(1100L + consecutiveSpeechErrors * 450L, 4200L)
+                        scheduleContinuousRestart(backoffMs)
                     } else {
                         voiceState.value = VoiceUiState.IDLE
                     }
@@ -288,6 +313,7 @@ class VoiceViewModel @Inject constructor(
     private fun startGeminiLiveSession(prefs: UserPreferences) {
         speechRecognizer.cancel()
         textToSpeech.stop()
+        audioFocusManager.requestDuplexCarFocus()
         val liveReplyBuffer = StringBuilder()
         val liveUserBuffer = StringBuilder()
 
@@ -331,14 +357,11 @@ class VoiceViewModel @Inject constructor(
                     "set_alarm" -> {
                         val hour = args.optInt("hour", -1)
                         val minute = args.optInt("minute", -1)
+                        val label = args.optString("label").takeIf { it.isNotBlank() }
                         if (hour in 0..23 && minute in 0..59) {
-                            AutomationRequest.SetAlarm(
-                                hour = hour,
-                                minute = minute,
-                                label = args.optString("label").takeIf { it.isNotBlank() }
-                            )
+                            AutomationRequest.SetAlarm(hour = hour, minute = minute, label = label)
                         } else {
-                            null
+                            AutomationRequest.SetAlarm(hour = null, minute = null, label = label)
                         }
                     }
                     "open_url" -> {
@@ -370,22 +393,26 @@ class VoiceViewModel @Inject constructor(
                 }
             },
             onError = { errMsg ->
-                assistantReply.value = "Live fallback ($errMsg) — switching to local voice."
-                // Automatic fallback to standard SpeechRecognizer + Proxy/Offline
+                assistantReply.value = errMsg
+                // Automatic fallback to standard SpeechRecognizer + Termux/Offline
                 viewModelScope.launch {
-                    val preferOffline = prefs.connectionMode == EvaConnectionMode.OFFLINE_ONLY ||
-                        !networkMonitor.isCurrentlyOnline()
+                    val online = networkMonitor.isCurrentlyOnline()
+                    val preferOffline = prefs.connectionMode == EvaConnectionMode.OFFLINE_ONLY || !online
                     voiceState.value = VoiceUiState.LISTENING
                     speechRecognizer.startListening(
                         language = prefs.preferredLanguage,
                         preferOffline = preferOffline,
+                        allowOnlineFallback = prefs.connectionMode != EvaConnectionMode.OFFLINE_ONLY && online,
                         onResult = { spoken ->
+                            consecutiveSpeechErrors = 0
                             transcript.value = spoken
                             handleSpokenQuery(spoken)
                         },
-                        onError = { srErr ->
+                        onError = {
                             if (continuousMode.value && voiceState.value != VoiceUiState.PAUSED) {
-                                scheduleContinuousRestart(900L)
+                                consecutiveSpeechErrors += 1
+                                val backoffMs = minOf(1100L + consecutiveSpeechErrors * 450L, 4200L)
+                                scheduleContinuousRestart(backoffMs)
                             } else {
                                 voiceState.value = VoiceUiState.IDLE
                             }
@@ -430,14 +457,45 @@ class VoiceViewModel @Inject constructor(
                 )
             )
 
+            if (awaitingAlarmTime) {
+                val parsedClock = EvaActionTagParser.parseClockTime(spoken)
+                if (parsedClock != null) {
+                    awaitingAlarmTime = false
+                    val label = pendingAlarmLabel
+                    pendingAlarmLabel = null
+                    val res = actionExecutor.execute(
+                        AutomationRequest.SetAlarm(parsedClock.first, parsedClock.second, label),
+                        userConfirmed = false
+                    )
+                    speakAndRecord(convId, res.message, isOffline = true, model = "Local Automation", prefs = prefs)
+                    return@launch
+                }
+                awaitingAlarmTime = false
+                pendingAlarmLabel = null
+            }
+
+            val detectedLangCode = EvaLanguageDetector.detect(spoken, prefs.preferredLanguage).code
             val cmd = localCommandProcessor.parseAutomationCommand(spoken)
             if (cmd != null) {
                 awaitingMapDestination = cmd is AutomationRequest.OpenApp &&
                     cmd.appName.contains("map", ignoreCase = true)
+                if (cmd is AutomationRequest.SetAlarm && (cmd.hour == null || cmd.minute == null)) {
+                    awaitingAlarmTime = true
+                    pendingAlarmLabel = cmd.label
+                    val promptReply = when (detectedLangCode) {
+                        "ru" -> "На какое время поставить будильник, Босс?"
+                        "hi" -> "बॉस, कितने बजे का अलार्म लगाऊँ?"
+                        "hinglish" -> "Boss, kitne baje ka alarm lagana hai?"
+                        else -> "What time should I set the alarm for, Boss?"
+                    }
+                    actionExecutor.execute(cmd, userConfirmed = false, languageCode = detectedLangCode)
+                    speakAndRecord(convId, promptReply, isOffline = true, model = "Local Automation", prefs = prefs)
+                    return@launch
+                }
                 if (cmd is AutomationRequest.OpenCarMode) {
                     shouldOpenCarMode.value = true
                 }
-                val res = actionExecutor.execute(cmd, userConfirmed = false)
+                val res = actionExecutor.execute(cmd, userConfirmed = false, languageCode = detectedLangCode)
                 speakAndRecord(convId, res.message, isOffline = true, model = "Local Automation", prefs = prefs)
                 return@launch
             }
@@ -473,7 +531,8 @@ class VoiceViewModel @Inject constructor(
                     history = history,
                     memories = memories,
                     language = prefs.preferredLanguage,
-                    modelOption = prefs.selectedModel
+                    modelOption = prefs.selectedModel,
+                    concise = true
                 ).collect { event ->
                     when (event) {
                         is EvaAiRouter.RouteEvent.Partial -> {
@@ -574,11 +633,16 @@ class VoiceViewModel @Inject constructor(
         listenJob?.cancel()
         queryJob?.cancel()
         hasAutoStarted = false
+        consecutiveSpeechErrors = 0
+        awaitingAlarmTime = false
+        pendingAlarmLabel = null
         continuousMode.value = false
         geminiLiveClient.stop()
         speechRecognizer.cancel()
         textToSpeech.stop()
+        audioFocusManager.stopCarMediaSession()
         audioFocusManager.abandonFocus()
+        EvaMicCoordinator.releaseForegroundMic()
         voiceState.value = VoiceUiState.IDLE
     }
 
@@ -590,6 +654,8 @@ class VoiceViewModel @Inject constructor(
         geminiLiveClient.stop()
         speechRecognizer.cancel()
         textToSpeech.stop()
+        audioFocusManager.stopCarMediaSession()
         audioFocusManager.abandonFocus()
+        EvaMicCoordinator.releaseForegroundMic()
     }
 }

@@ -20,11 +20,20 @@ class NetworkMonitor @Inject constructor(
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+    private fun hasInternet(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val notSuspended = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        } else {
+            true
+        }
+        return hasNet && notSuspended
+    }
+
     fun isCurrentlyOnline(): Boolean {
         val network = connectivityManager.activeNetwork ?: return false
-        val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return hasInternet(connectivityManager.getNetworkCapabilities(network))
     }
 
     val isOnlineFlow: Flow<Boolean> = callbackFlow {
@@ -39,10 +48,7 @@ class NetworkMonitor @Inject constructor(
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                trySend(
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                )
+                trySend(hasInternet(caps))
             }
         }
         val request = NetworkRequest.Builder()

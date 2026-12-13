@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -82,6 +83,7 @@ class AiRouter:
         device_id: str | None = None,
         provider_override: str | None = None,
         concise: bool = False,
+        language: str | None = None,
     ) -> dict[str, Any]:
         clean_msg = message.strip()
         if not clean_msg:
@@ -95,8 +97,9 @@ class AiRouter:
         history = self.list_messages(user_id, conv_id) or []
         memories = self.memory_service.list_items(user_id)[:12]
 
+        detected_lang = self._detect_user_language(clean_msg, language, prefs["preferred_language"])
         system_prompt = self._build_system_prompt(
-            preferred_language=prefs["preferred_language"],
+            detected_language=detected_lang,
             memories=memories,
             concise=concise,
         )
@@ -112,7 +115,7 @@ class AiRouter:
             user_id=user_id,
             provider=chosen_provider,
             model_name=prefs["local_model_name"],
-            preferred_language=prefs["preferred_language"],
+            preferred_language=detected_lang,
             allow_cloud_fallback=bool(prefs["allow_cloud_fallback"]) and not explicit_local,
             llm_messages=llm_messages,
             concise=concise,
@@ -208,7 +211,7 @@ class AiRouter:
         if provider == "gemini":
             key = self.user_service.get_provider_key(user_id, "gemini")
             try:
-                return self.gemini_provider.generate(llm_messages, "gemini-3.5-flash-lite", key)
+                return self.gemini_provider.generate(llm_messages, "gemini-2.5-flash", key)
             except ProviderUnavailableError:
                 return self.local_provider.generate(llm_messages, model_name, preferred_language, concise=concise)
 
@@ -225,20 +228,84 @@ class AiRouter:
             gemini_key = self.user_service.get_provider_key(user_id, "gemini")
             if gemini_key:
                 try:
-                    return self.gemini_provider.generate(llm_messages, "gemini-3.5-flash-lite", gemini_key)
+                    return self.gemini_provider.generate(llm_messages, "gemini-2.5-flash", gemini_key)
                 except ProviderUnavailableError:
                     pass
 
         return self.local_provider.generate(llm_messages, model_name, preferred_language, concise=concise)
 
     @staticmethod
-    def _build_system_prompt(preferred_language: str, memories: list[dict[str, Any]], concise: bool = False) -> str:
+    def _detect_user_language(clean_msg: str, language_hint: str | None, preferred_language: str) -> str:
+        cyrillic = sum(1 for ch in clean_msg if 0x0400 <= ord(ch) <= 0x04FF)
+        devanagari = sum(1 for ch in clean_msg if 0x0900 <= ord(ch) <= 0x097F)
+        gujarati = sum(1 for ch in clean_msg if 0x0A80 <= ord(ch) <= 0x0AFF)
+        tamil = sum(1 for ch in clean_msg if 0x0B80 <= ord(ch) <= 0x0BFF)
+        telugu = sum(1 for ch in clean_msg if 0x0C00 <= ord(ch) <= 0x0C7F)
+        kannada = sum(1 for ch in clean_msg if 0x0C80 <= ord(ch) <= 0x0CFF)
+        malayalam = sum(1 for ch in clean_msg if 0x0D00 <= ord(ch) <= 0x0D7F)
+        bengali = sum(1 for ch in clean_msg if 0x0980 <= ord(ch) <= 0x09FF)
+        gurmukhi = sum(1 for ch in clean_msg if 0x0A00 <= ord(ch) <= 0x0A7F)
+        latin = sum(1 for ch in clean_msg if ("a" <= ch <= "z") or ("A" <= ch <= "Z"))
+
+        max_indic = max(devanagari, gujarati, tamil, telugu, kannada, malayalam, bengali, gurmukhi)
+        if cyrillic > 0 and cyrillic >= max_indic and (cyrillic >= 3 or cyrillic >= latin / 2):
+            return "ru"
+        if gujarati > 0 and gujarati >= max_indic:
+            return "gu"
+        if tamil > 0 and tamil >= max_indic:
+            return "ta"
+        if telugu > 0 and telugu >= max_indic:
+            return "te"
+        if kannada > 0 and kannada >= max_indic:
+            return "kn"
+        if malayalam > 0 and malayalam >= max_indic:
+            return "ml"
+        if bengali > 0 and bengali >= max_indic:
+            return "bn"
+        if gurmukhi > 0 and gurmukhi >= max_indic:
+            return "pa"
+        if devanagari > 0:
+            marathi_markers = ("आहे", "नाही", "तुम्ही", "माझ", "मला", "कसं", "काय", "ळ")
+            return "mr" if any(m in clean_msg for m in marathi_markers) else "hi"
+
+        if latin > 0:
+            hinglish_words = {
+                "kya", "hai", "hain", "karo", "karna", "kardo", "batao", "bata", "kaise", "kaisi",
+                "mujhe", "mera", "mere", "meri", "tum", "aap", "nahi", "nahin", "haan", "han",
+                "ji", "baje", "lagao", "kholo", "bajao", "chalao", "yaar", "bhai", "abhi", "kaun",
+                "kyu", "kyun", "kab", "kahan", "accha", "acha", "theek", "thik", "namaste",
+                "subah", "shaam", "raat", "liye", "samay", "gaana", "gana", "rasta", "mein", "me",
+                "par", "pe", "se", "ko", "ki", "ka", "ke", "aur", "phir", "aaj", "kal", "kitne",
+            }
+            tokens = [t for t in re.split(r"[^a-z]+", clean_msg.lower()) if t]
+            hits = sum(1 for t in tokens if t in hinglish_words)
+            if hits >= 2 or (hits == 1 and len(tokens) <= 5):
+                return "hinglish"
+            return "en"
+
+        if language_hint and language_hint.strip():
+            return language_hint.strip().lower()
+        return preferred_language or "auto"
+
+    @staticmethod
+    def _build_system_prompt(detected_language: str, memories: list[dict[str, Any]], concise: bool = False) -> str:
         lang_hint = {
-            "en": "Respond in clear, natural English.",
-            "hi": "Respond primarily in natural Hindi.",
-            "hinglish": "Respond naturally in Hinglish.",
-            "ru": "Respond naturally in fluent conversational Russian.",
-        }.get(preferred_language, "Match the user's language automatically (English, Hindi, Hinglish, or Russian).")
+            "en": "CRITICAL LANGUAGE RULE: The user wrote in English. Reply strictly in clear, natural English using Latin script.",
+            "hi": "CRITICAL LANGUAGE RULE: The user wrote in Hindi (Devanagari). Reply strictly in natural Hindi using Devanagari script.",
+            "mr": "CRITICAL LANGUAGE RULE: The user wrote in Marathi (Devanagari). Reply strictly in natural Marathi using Devanagari script.",
+            "gu": "CRITICAL LANGUAGE RULE: The user wrote in Gujarati. Reply strictly in natural Gujarati using Gujarati script.",
+            "ta": "CRITICAL LANGUAGE RULE: The user wrote in Tamil. Reply strictly in natural Tamil using Tamil script.",
+            "te": "CRITICAL LANGUAGE RULE: The user wrote in Telugu. Reply strictly in natural Telugu using Telugu script.",
+            "kn": "CRITICAL LANGUAGE RULE: The user wrote in Kannada. Reply strictly in natural Kannada using Kannada script.",
+            "ml": "CRITICAL LANGUAGE RULE: The user wrote in Malayalam. Reply strictly in natural Malayalam using Malayalam script.",
+            "bn": "CRITICAL LANGUAGE RULE: The user wrote in Bengali. Reply strictly in natural Bengali using Bengali script.",
+            "pa": "CRITICAL LANGUAGE RULE: The user wrote in Punjabi. Reply strictly in natural Punjabi using Gurmukhi script.",
+            "hinglish": "CRITICAL LANGUAGE RULE: The user wrote in Hinglish (Hindi/English in Latin script). Reply naturally in Hinglish using ONLY Latin/Roman script (never Devanagari).",
+            "ru": "CRITICAL LANGUAGE RULE: The user wrote in Russian (Cyrillic). Reply strictly in fluent Russian using Cyrillic script.",
+        }.get(
+            detected_language,
+            "CRITICAL LANGUAGE RULE: Always reply in the EXACT same language and script as the user's message (Cyrillic for Russian, Devanagari for Hindi/Marathi, Latin for English/Hinglish).",
+        )
 
         mem_lines = ""
         if memories:
@@ -247,7 +314,7 @@ class AiRouter:
             )
 
         return (
-            "You are EVA (Enhanced Virtual Assistant), a helpful, calm female personal AI assistant. "
+            "You are EVA (Enhanced Virtual Assistant), a helpful, calm female personal AI assistant who calls the user 'Boss'. "
             + lang_hint
             + (" Keep your reply to 1-2 short, clear spoken sentences suitable for driving/voice TTS." if concise else "")
             + mem_lines

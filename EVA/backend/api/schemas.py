@@ -151,6 +151,7 @@ class ChatRequest:
     device_id: str | None = None
     provider_override: str | None = None
     concise: bool = False
+    language: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChatRequest":
@@ -163,6 +164,7 @@ class ChatRequest:
             device_id=_optional_str(data, "device_id", None, 64),
             provider_override=_optional_str(data, "provider_override", None, 32),
             concise=concise,
+            language=_optional_str(data, "language", None, 32),
         )
 
 

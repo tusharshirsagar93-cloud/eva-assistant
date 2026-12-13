@@ -47,8 +47,13 @@ sealed class AutomationRequest {
     /**
      * Sets a real system alarm through AlarmClock.ACTION_SET_ALARM.
      * [hour] is always 24-hour (0..23), so execution never depends on AM/PM locale parsing.
+     * When [hour] or [minute] is null, EVA opens the Clock alarm setup / prompts for time.
      */
-    data class SetAlarm(val hour: Int, val minute: Int, val label: String? = null) : AutomationRequest()
+    data class SetAlarm(
+        val hour: Int? = null,
+        val minute: Int? = null,
+        val label: String? = null
+    ) : AutomationRequest()
 
     /** Opens an http(s) URL, optionally pinned to a browser package (for example com.android.chrome). */
     data class OpenUrl(val url: String, val browserPackage: String? = null) : AutomationRequest()

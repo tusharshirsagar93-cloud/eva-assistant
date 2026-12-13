@@ -91,15 +91,20 @@ object EvaActionTagParser {
     }
 
     /**
-     * Accepts "[ACTION:SET_ALARM|08:30]", "|8:30|Doctor", and 12-hour forms "8:30 PM".
+     * Accepts "[ACTION:SET_ALARM|08:30]", "|8:30|Doctor", "8:30 PM", or untimed "|label".
      */
-    fun parseAlarmArg(arg: String): AutomationRequest.SetAlarm? {
-        if (arg.isBlank()) return null
+    fun parseAlarmArg(arg: String): AutomationRequest.SetAlarm {
+        if (arg.isBlank()) return AutomationRequest.SetAlarm(null, null, null)
         val parts = arg.split("|")
         val timePart = parts.firstOrNull().orEmpty().trim()
         val label = parts.drop(1).joinToString(" ").trim().ifBlank { null }
-        val parsed = parseClockTime(timePart) ?: return null
-        return AutomationRequest.SetAlarm(parsed.first, parsed.second, label)
+        val parsed = parseClockTime(timePart)
+        return if (parsed != null) {
+            AutomationRequest.SetAlarm(parsed.first, parsed.second, label)
+        } else {
+            val fallbackLabel = listOfNotNull(timePart.ifBlank { null }, label).joinToString(" ").ifBlank { null }
+            AutomationRequest.SetAlarm(null, null, fallbackLabel)
+        }
     }
 
     /**
@@ -121,7 +126,7 @@ object EvaActionTagParser {
             .replace("।", " ")
             .replace(".", ":")
             .replace("बजे", " baje ")
-            .replace("часов", " ")
+            .replace(Regex("часов|часа|час"), " ")
             .trim()
         val match = Regex("(\\d{1,2})(?:\\s*[:.\\s]\\s*(\\d{1,2}))?").find(normalized) ?: return null
         var hour = match.groupValues[1].toIntOrNull() ?: return null
@@ -130,7 +135,9 @@ object EvaActionTagParser {
             normalized.contains("shaam") || normalized.contains("sham") ||
             normalized.contains("raat") || normalized.contains("night") ||
             normalized.contains("evening") || normalized.contains("вечер") ||
-            normalized.contains("ноч") || normalized.contains("शाम") || normalized.contains("रात")
+            normalized.contains("ноч") || normalized.contains("дня") ||
+            normalized.contains("днем") || normalized.contains("днём") ||
+            normalized.contains("शाम") || normalized.contains("रात")
         val isAm = normalized.contains("am") || normalized.contains("subah") ||
             normalized.contains("savere") || normalized.contains("morning") ||
             normalized.contains("утр") || normalized.contains("सुबह")

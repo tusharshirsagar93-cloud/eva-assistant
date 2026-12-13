@@ -2,6 +2,7 @@ package com.eva.assistant.core.data.ai
 
 import com.eva.assistant.core.ai.AiStreamEvent
 import com.eva.assistant.core.ai.CloudAiEngine
+import com.eva.assistant.core.ai.EvaLanguageDetector
 import com.eva.assistant.core.ai.OfflineAiEngine
 import com.eva.assistant.core.data.network.NetworkMonitor
 import com.eva.assistant.core.data.preferences.EvaPreferencesRepository
@@ -14,8 +15,8 @@ import com.eva.assistant.core.model.MemoryFact
 import com.eva.assistant.core.model.UserPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,13 +24,15 @@ import javax.inject.Singleton
 /**
  * Single source of truth for EVA's intelligence routing.
  *
- * Priority (AUTO):
- *   1. Reachable Termux backend (127.0.0.1:8765) — local llama.cpp, no cloud keys
- *   2. Firebase Gemini, only when the network is up and Firebase is configured
- *   3. On-device offline command engine
- *
- * Any cloud failure or timeout silently falls back to steps 1 -> 3, so the raw
- * "Something went wrong while trying to deserialize..." text never reaches the user.
+ * Rules:
+ * - Zero API key required: when no Gemini API key / Custom AI URL is configured
+ *   (or in OFFLINE_ONLY / AUTO), EVA routes cleanly to the Termux backend
+ *   (127.0.0.1:8765 -> Qwen2.5) and on-device OfflineEngine without complaining
+ *   about missing Google keys or falsely claiming internet is down.
+ * - Cloud Gemini is only used when the user explicitly provides a key / proxy
+ *   and selects AUTO or ONLINE_ONLY.
+ * - In ONLINE_ONLY, genuine API/auth/network errors are surfaced clearly instead
+ *   of falling back to a false "internet uplabdh nahi hai" message.
  */
 @Singleton
 class EvaAiRouter @Inject constructor(
@@ -61,80 +64,130 @@ class EvaAiRouter @Inject constructor(
         memories: List<MemoryFact>,
         language: EvaLanguage,
         modelOption: EvaModelOption,
-        mode: EvaConnectionMode = EvaConnectionMode.AUTO
+        mode: EvaConnectionMode = EvaConnectionMode.AUTO,
+        concise: Boolean = false
     ): Flow<RouteEvent> = channelFlow {
         val prefs = preferencesRepository.preferencesFlow.first()
         val online = networkMonitor.isCurrentlyOnline()
-        val cloudConfigured = cloudAiEngine.isConfigured()
+        val detected = EvaLanguageDetector.detect(prompt, language)
+
+        val effectiveMode = if (mode != EvaConnectionMode.AUTO) mode else prefs.connectionMode
+        val hasUserCloudConfig = prefs.geminiApiKey.isNotBlank() || prefs.customAiEndpointUrl.isNotBlank()
         val localReachable = backendClient.isReachable()
 
-        val effectiveMode = when {
-            mode != EvaConnectionMode.AUTO -> mode
-            else -> prefs.connectionMode
-        }
-
-        val tryLocalFirst = when (effectiveMode) {
-            EvaConnectionMode.OFFLINE_ONLY -> true
-            EvaConnectionMode.AUTO -> localReachable
-            EvaConnectionMode.ONLINE_ONLY -> false
-        }
-
-        if (tryLocalFirst) {
-            val local = askTermux(prompt, prefs)
-            if (local != null) {
-                send(local)
-                return@channelFlow
-            }
-        }
-
-        val allowCloud = cloudConfigured && online && effectiveMode != EvaConnectionMode.OFFLINE_ONLY
-        if (allowCloud) {
-            val cloudResult = askCloud(prompt, history, memories, language, modelOption) { accumulated ->
-                send(RouteEvent.Partial(accumulated))
-            }
-            when (cloudResult) {
-                is CloudOutcome.Success -> {
-                    send(cloudResult.event)
+        when (effectiveMode) {
+            EvaConnectionMode.OFFLINE_ONLY -> {
+                val local = askTermux(prompt, prefs, detected.code, concise)
+                if (local != null) {
+                    send(local)
                     return@channelFlow
                 }
-                is CloudOutcome.Failed -> {
-                    // If partial text was streamed, clear it before the local reply.
-                    send(RouteEvent.Reset)
-                    val local = askTermux(prompt, prefs)
-                    if (local != null) {
-                        send(local)
-                        return@channelFlow
+                sendOfflineFallback(prompt, language, localModeActive = true)
+            }
+
+            EvaConnectionMode.AUTO -> {
+                if (hasUserCloudConfig && online) {
+                    val cloudResult = askCloud(prompt, history, memories, language, modelOption) { accumulated ->
+                        send(RouteEvent.Partial(accumulated))
                     }
-                    val offline = offlineAiEngine.processCommandOrQuery(prompt, language)
+                    when (cloudResult) {
+                        is CloudOutcome.Success -> {
+                            send(cloudResult.event)
+                            return@channelFlow
+                        }
+                        is CloudOutcome.Failed -> {
+                            send(RouteEvent.Reset)
+                            val local = askTermux(prompt, prefs, detected.code, concise)
+                            if (local != null) {
+                                send(local)
+                                return@channelFlow
+                            }
+                            if (localReachable) {
+                                sendOfflineFallback(prompt, language, localModeActive = true)
+                            } else {
+                                send(
+                                    RouteEvent.Completed(
+                                        text = cloudResult.message,
+                                        isOffline = false,
+                                        modelUsed = "Gemini Error",
+                                        usedCloud = false
+                                    )
+                                )
+                            }
+                            return@channelFlow
+                        }
+                    }
+                }
+
+                // Default zero-key path: Termux backend (127.0.0.1:8765 -> Qwen2.5) first.
+                val local = askTermux(prompt, prefs, detected.code, concise)
+                if (local != null) {
+                    send(local)
+                    return@channelFlow
+                }
+                sendOfflineFallback(prompt, language, localModeActive = !online || !hasUserCloudConfig)
+            }
+
+            EvaConnectionMode.ONLINE_ONLY -> {
+                if (!hasUserCloudConfig && !cloudAiEngine.isConfigured()) {
                     send(
                         RouteEvent.Completed(
-                            text = offline.replyText,
-                            isOffline = true,
-                            modelUsed = "Offline Engine",
+                            text = missingKeyGuidance(detected.code),
+                            isOffline = false,
+                            modelUsed = "Cloud Config",
                             usedCloud = false
                         )
                     )
                     return@channelFlow
                 }
+
+                // Attempt cloud directly so real API/key/network errors are reported accurately
+                // instead of blaming NetworkMonitor falsely.
+                val cloudResult = askCloud(prompt, history, memories, language, modelOption) { accumulated ->
+                    send(RouteEvent.Partial(accumulated))
+                }
+                when (cloudResult) {
+                    is CloudOutcome.Success -> {
+                        send(cloudResult.event)
+                        return@channelFlow
+                    }
+                    is CloudOutcome.Failed -> {
+                        send(RouteEvent.Reset)
+                        if (!online) {
+                            val local = askTermux(prompt, prefs, detected.code, concise)
+                            if (local != null) {
+                                send(local)
+                                return@channelFlow
+                            }
+                        }
+                        send(
+                            RouteEvent.Completed(
+                                text = cloudResult.message,
+                                isOffline = !online,
+                                modelUsed = "Gemini Error",
+                                usedCloud = false
+                            )
+                        )
+                        return@channelFlow
+                    }
+                }
             }
         }
+    }
 
-        if (!tryLocalFirst) {
-            val local = askTermux(prompt, prefs)
-            if (local != null) {
-                send(local)
-                return@channelFlow
-            }
-        }
-
+    private suspend fun kotlinx.coroutines.channels.ProducerScope<RouteEvent>.sendOfflineFallback(
+        prompt: String,
+        language: EvaLanguage,
+        localModeActive: Boolean
+    ) {
         val offline = runCatching {
             offlineAiEngine.processCommandOrQuery(prompt, language)
         }.getOrElse {
             com.eva.assistant.core.ai.OfflineResponse(
-                replyText = if (online) {
-                    "I couldn't reach Gemini or the local EVA core, Boss. Please check the Termux backend on port 8765."
+                replyText = if (localModeActive) {
+                    "Boss, local Termux AI server (port 8765) isn't responding right now. Start Termux EVA backend for Qwen chat, or use voice commands."
                 } else {
-                    "Boss, I'm offline and the local EVA core isn't running. Start the Termux backend on port 8765, or use basic device commands."
+                    "Boss, I couldn't reach an AI backend right now. Start the Termux backend on port 8765 or check your network."
                 }
             )
         }
@@ -148,8 +201,26 @@ class EvaAiRouter @Inject constructor(
         )
     }
 
-    private suspend fun askTermux(prompt: String, prefs: UserPreferences): RouteEvent.Completed? {
-        val result = backendClient.chat(prompt).getOrNull() ?: return null
+    private fun missingKeyGuidance(langCode: String): String = when (langCode) {
+        "ru" -> "Босс, выбран режим Online (Gemini), но ключ Gemini API или AI Proxy не указан в Настройках. Введите ключ или переключитесь на Auto (Hybrid) / Offline (Local)."
+        "hi" -> "बॉस, Online (Gemini) मोड के लिए Settings में Gemini API key या Custom AI URL डालें, या Auto (Hybrid) / Offline (Local) मोड चुनें।"
+        "hinglish" -> "Boss, Online (Gemini) mode ke liye Settings mein apna Gemini API key ya Custom AI URL daalein, ya Auto (Hybrid) / Offline (Local) mode chunein."
+        else -> "Boss, Online (Gemini) mode needs a Gemini API key or Custom AI URL in Settings — or switch to Auto (Hybrid) / Offline (Local) for zero-key Termux AI."
+    }
+
+    private suspend fun askTermux(
+        prompt: String,
+        prefs: UserPreferences,
+        detectedLangCode: String,
+        concise: Boolean
+    ): RouteEvent.Completed? {
+        val providerOverride = if (prefs.connectionMode == EvaConnectionMode.OFFLINE_ONLY) "local" else null
+        val result = backendClient.chat(
+            message = prompt,
+            providerOverride = providerOverride,
+            concise = concise,
+            languageHint = detectedLangCode
+        ).getOrNull() ?: return null
         if (result.reply.isBlank()) return null
         return RouteEvent.Completed(
             text = result.reply,
@@ -204,11 +275,15 @@ class EvaAiRouter @Inject constructor(
             true
         }
         completed?.let { return CloudOutcome.Success(it) }
-        val reason = if (finished == null) "timed out" else (lastError ?: "no response")
+        val reason = if (finished == null) {
+            "Gemini request timed out after 20 seconds. Check your connection or switch to Auto (Hybrid)."
+        } else {
+            lastError ?: "Gemini did not return a response."
+        }
         return CloudOutcome.Failed(reason)
     }
 
     private companion object {
-        const val CLOUD_TIMEOUT_MS = 18_000L
+        const val CLOUD_TIMEOUT_MS = 20_000L
     }
 }

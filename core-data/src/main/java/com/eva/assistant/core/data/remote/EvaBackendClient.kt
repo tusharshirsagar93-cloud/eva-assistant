@@ -5,6 +5,8 @@ import com.eva.assistant.core.ai.ScreenStep
 import com.eva.assistant.core.ai.ScrollDirection
 import com.eva.assistant.core.model.MemoryFact
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,14 +45,23 @@ class EvaBackendClient @Inject constructor(
 ) {
     @Volatile private var lastHealthCheckAt: Long = 0L
     @Volatile private var lastHealthResult: Boolean = false
+    @Volatile private var cachedBackendUrl: String = EvaBackendSession.DEFAULT_BACKEND_URL
 
-    /** Base URL currently configured for the Termux backend (defaults to 127.0.0.1:8765). */
-    fun baseUrl(): String = kotlinx.coroutines.runBlocking { sessionStore.current() }.backendUrl.trimEnd('/')
+    private val authMutex = Mutex()
+
+    /** Base URL currently cached for the Termux backend (defaults to 127.0.0.1:8765). */
+    fun baseUrl(): String = cachedBackendUrl.trimEnd('/')
+
+    suspend fun resolveBaseUrl(): String {
+        val url = sessionStore.current().backendUrl.trimEnd('/')
+        cachedBackendUrl = url
+        return url
+    }
 
     /**
      * Cheap, cached reachability probe used by AUTO routing. A successful probe is
-     * trusted for [HEALTH_CACHE_MS]; a failed one is retried on the next call so the
-     * backend can come up a few seconds after the app.
+     * trusted for [HEALTH_CACHE_MS]; a failed one expires quickly so a freshly started
+     * Termux backend is picked up immediately.
      */
     suspend fun isReachable(force: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
@@ -70,26 +81,37 @@ class EvaBackendClient @Inject constructor(
 
     suspend fun health(baseUrlOverride: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
-            val base = (baseUrlOverride ?: sessionStore.current().backendUrl).trimEnd('/')
+            val base = (baseUrlOverride ?: resolveBaseUrl()).trimEnd('/')
             val (code, body) = request("GET", "$base/health", null, null, timeoutMs = 1500)
-            code in 200..299 && JSONObject(body).optString("status") == "ok"
+            val ok = code in 200..299 && JSONObject(body).optString("status") == "ok"
+            if (baseUrlOverride == null) {
+                lastHealthAt(ok)
+            }
+            ok
         }
     }
 
-    suspend fun ensureSession(displayName: String = "Boss"): Result<EvaBackendSession> {
-        val current = sessionStore.current()
-        if (current.isAuthenticated) return Result.success(current)
-        return createGuestSession(displayName)
-    }
+    suspend fun ensureSession(displayName: String = "Boss"): Result<EvaBackendSession> =
+        authMutex.withLock {
+            val current = sessionStore.current()
+            cachedBackendUrl = current.backendUrl.trimEnd('/')
+            if (current.isAuthenticated) return@withLock Result.success(current)
+            createGuestSessionLocked(displayName)
+        }
 
     suspend fun createGuestSession(displayName: String = "Boss"): Result<EvaBackendSession> =
+        authMutex.withLock {
+            createGuestSessionLocked(displayName)
+        }
+
+    private suspend fun createGuestSessionLocked(displayName: String = "Boss"): Result<EvaBackendSession> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val base = sessionStore.current().backendUrl.trimEnd('/')
+                val base = resolveBaseUrl()
                 val payload = JSONObject().put("display_name", displayName.ifBlank { "Boss" })
-                val (code, body) = request("POST", "$base/auth/guest", payload.toString(), null)
+                val (code, body) = request("POST", "$base/auth/guest", payload.toString(), null, timeoutMs = 4000)
                 if (code !in 200..299) error("Guest auth failed ($code): $body")
-                parseAndSaveAuth(body, base)
+                parseAndSaveAuth(body, base, fallbackDisplayName = displayName.ifBlank { "Boss" })
             }
         }
 
@@ -98,71 +120,94 @@ class EvaBackendClient @Inject constructor(
         password: String,
         displayName: String,
         email: String? = null
-    ): Result<EvaBackendSession> = withContext(Dispatchers.IO) {
-        runCatching {
-            val base = sessionStore.current().backendUrl.trimEnd('/')
-            val payload = JSONObject()
-                .put("username", username)
-                .put("password", password)
-                .put("display_name", displayName)
-            if (!email.isNullOrBlank()) payload.put("email", email)
-            val (code, body) = request("POST", "$base/auth/register", payload.toString(), null)
-            if (code !in 200..299) error("Register failed ($code): $body")
-            parseAndSaveAuth(body, base)
+    ): Result<EvaBackendSession> = authMutex.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = resolveBaseUrl()
+                val payload = JSONObject()
+                    .put("username", username)
+                    .put("password", password)
+                    .put("display_name", displayName)
+                if (!email.isNullOrBlank()) payload.put("email", email)
+                val (code, body) = request("POST", "$base/auth/register", payload.toString(), null)
+                if (code !in 200..299) error("Register failed ($code): $body")
+                parseAndSaveAuth(body, base, fallbackDisplayName = displayName)
+            }
         }
     }
 
     suspend fun login(usernameOrEmail: String, password: String): Result<EvaBackendSession> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val base = sessionStore.current().backendUrl.trimEnd('/')
-                val payload = JSONObject()
-                    .put("username_or_email", usernameOrEmail)
-                    .put("password", password)
-                val (code, body) = request("POST", "$base/auth/login", payload.toString(), null)
-                if (code !in 200..299) error("Login failed ($code): $body")
-                parseAndSaveAuth(body, base)
+        authMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val base = resolveBaseUrl()
+                    val payload = JSONObject()
+                        .put("username_or_email", usernameOrEmail)
+                        .put("password", password)
+                    val (code, body) = request("POST", "$base/auth/login", payload.toString(), null)
+                    if (code !in 200..299) error("Login failed ($code): $body")
+                    parseAndSaveAuth(body, base)
+                }
             }
         }
 
     suspend fun chat(
         message: String,
         conversationId: String? = null,
-        providerOverride: String? = null
+        providerOverride: String? = null,
+        concise: Boolean = false,
+        languageHint: String? = null
     ): Result<BackendChatResult> = withContext(Dispatchers.IO) {
         runCatching {
-            // Fast path: never let a sleeping Termux backend block voice for 15 seconds.
-            if (!isReachable()) error("Local backend is not reachable at ${baseUrl()}")
+            val base = resolveBaseUrl()
+            if (!isReachable()) error("Local backend is not reachable at $base")
 
             var session = ensureSession().getOrThrow()
-            var payload = JSONObject().put("message", message)
             val convToUse = conversationId ?: session.activeConversationId.takeIf { it.isNotBlank() }
-            if (!convToUse.isNullOrBlank()) payload.put("conversation_id", convToUse)
-            if (!providerOverride.isNullOrBlank()) payload.put("provider_override", providerOverride)
+
+            fun buildPayload(convId: String?): String = JSONObject().apply {
+                put("message", message)
+                put("concise", concise)
+                if (!convId.isNullOrBlank()) put("conversation_id", convId)
+                if (!providerOverride.isNullOrBlank()) put("provider_override", providerOverride)
+                if (!languageHint.isNullOrBlank()) put("language", languageHint)
+            }.toString()
 
             var (code, body) = request(
                 "POST",
                 "${session.backendUrl.trimEnd('/')}/ai/chat",
-                payload.toString(),
+                buildPayload(convToUse),
                 session.accessToken,
-                timeoutMs = 15_000
+                timeoutMs = 30_000
             )
+
             if (code == 401) {
-                // The backend database may have been recreated; re-authenticate once.
+                // Backend DB/secret rotated; re-authenticate cleanly and retry without stale convId.
                 sessionStore.clearSession()
                 session = ensureSession().getOrThrow()
-                payload = JSONObject().put("message", message)
-                if (!providerOverride.isNullOrBlank()) payload.put("provider_override", providerOverride)
                 val retry = request(
                     "POST",
                     "${session.backendUrl.trimEnd('/')}/ai/chat",
-                    payload.toString(),
+                    buildPayload(null),
                     session.accessToken,
-                    timeoutMs = 15_000
+                    timeoutMs = 30_000
+                )
+                code = retry.first
+                body = retry.second
+            } else if (code == 404 && !convToUse.isNullOrBlank()) {
+                // Stale conversation_id from an earlier session; start a fresh conversation.
+                sessionStore.setActiveConversationId("")
+                val retry = request(
+                    "POST",
+                    "${session.backendUrl.trimEnd('/')}/ai/chat",
+                    buildPayload(null),
+                    session.accessToken,
+                    timeoutMs = 30_000
                 )
                 code = retry.first
                 body = retry.second
             }
+
             if (code !in 200..299) error("Chat failed ($code): $body")
 
             val json = JSONObject(body)
@@ -310,7 +355,8 @@ class EvaBackendClient @Inject constructor(
         }
     }
 
-    suspend fun syncMemory(category: String, key: String, value: String): Result<Unit> =        withContext(Dispatchers.IO) {
+    suspend fun syncMemory(category: String, key: String, value: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
             runCatching {
                 val session = ensureSession().getOrThrow()
                 val payload = JSONObject()
@@ -353,13 +399,30 @@ class EvaBackendClient @Inject constructor(
         }
     }
 
-    private suspend fun parseAndSaveAuth(body: String, baseUrl: String): EvaBackendSession {
+    /**
+     * Supports both the flat Termux backend schema (`access_token`, `user_id`, `username`)
+     * and nested `{ "access_token": ..., "user": { "id": ..., "username": ... } }` payloads.
+     */
+    private suspend fun parseAndSaveAuth(
+        body: String,
+        baseUrl: String,
+        fallbackDisplayName: String = "Boss"
+    ): EvaBackendSession {
         val json = JSONObject(body)
-        val user = json.getJSONObject("user")
         val token = json.getString("access_token")
-        val userId = user.getString("id")
-        val username = user.optString("username", "")
-        val displayName = user.optString("display_name", username)
+        val userObj = json.optJSONObject("user")
+        val userId = (userObj?.optString("id")?.takeIf { it.isNotBlank() }
+            ?: json.optString("user_id").takeIf { it.isNotBlank() }
+            ?: json.optString("id"))
+        require(userId.isNotBlank()) { "Auth response missing user_id: $body" }
+
+        val username = (userObj?.optString("username")?.takeIf { it.isNotBlank() }
+            ?: json.optString("username", ""))
+        val displayName = (userObj?.optString("display_name")?.takeIf { it.isNotBlank() }
+            ?: json.optString("display_name", "").takeIf { it.isNotBlank() }
+            ?: username.ifBlank { fallbackDisplayName })
+
+        cachedBackendUrl = baseUrl.trimEnd('/')
         sessionStore.saveSession(
             accessToken = token,
             userId = userId,
@@ -367,7 +430,7 @@ class EvaBackendClient @Inject constructor(
             displayName = displayName
         )
         return EvaBackendSession(
-            backendUrl = baseUrl,
+            backendUrl = cachedBackendUrl,
             accessToken = token,
             userId = userId,
             username = username,
@@ -410,6 +473,6 @@ class EvaBackendClient @Inject constructor(
 
     private companion object {
         const val HEALTH_CACHE_MS = 20_000L
-        const val HEALTH_FAIL_CACHE_MS = 5_000L
+        const val HEALTH_FAIL_CACHE_MS = 1_500L
     }
 }

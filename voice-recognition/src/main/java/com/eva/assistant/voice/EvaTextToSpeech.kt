@@ -6,6 +6,8 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.eva.assistant.core.ai.EvaActionTagParser
+import com.eva.assistant.core.ai.EvaLanguageDetector
 import com.eva.assistant.core.model.EvaLanguage
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,9 +42,10 @@ class EvaTextToSpeech @Inject constructor(
     private val knownMaleTokens = listOf("-end-", "-hie-", "-erm-", "-rud-", "-ruf-", "-rum-", "-m-", "male", "man", "guy")
     private val preferredFemaleTokens = listOf(
         "-enc-", "-ena-", "-ene-", "-hia-", "-hic-", "-hid-",
-        "-dfc-", "-ruc-", "-rue-",
+        "-dfc-", "-ruc-", "-rue-", "-gu", "-mr", "-ta", "-te",
         "female", "-f-", "sfg", "iol", "tpf", "iob"
     )
+    private val supportedVoiceLangs = setOf("en", "hi", "ru", "gu", "mr", "ta", "te", "kn", "ml", "bn", "pa")
 
     init {
         tts = TextToSpeech(context, this)
@@ -95,13 +98,12 @@ class EvaTextToSpeech @Inject constructor(
         val voices = runCatching { tts?.voices.orEmpty() }.getOrDefault(emptySet())
         val femaleNames = voices
             .filter { v ->
-                val lang = v.locale.language
-                (lang == "en" || lang == "hi" || lang == "ru") && isLikelyFemale(v)
+                v.locale.language in supportedVoiceLangs && isLikelyFemale(v)
             }
             .map { it.name }
             .distinct()
             .sorted()
-            .take(25)
+            .take(30)
         _availableFemaleVoices.value = femaleNames
     }
 
@@ -113,12 +115,21 @@ class EvaTextToSpeech @Inject constructor(
         speechPitch: Float = 1.15f,
         onDone: (() -> Unit)? = null
     ) {
-        val now = System.currentTimeMillis()
-        if (text == lastSpokenText && now - lastSpokenTimeMs < 2500L) {
+        val cleanText = EvaActionTagParser.sanitize(text)
+            .replace(Regex("[*_`#]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleanText.isBlank()) {
             onDone?.invoke()
             return
         }
-        lastSpokenText = text
+
+        val now = System.currentTimeMillis()
+        if (cleanText == lastSpokenText && now - lastSpokenTimeMs < 2500L) {
+            onDone?.invoke()
+            return
+        }
+        lastSpokenText = cleanText
         lastSpokenTimeMs = now
 
         val engine = tts
@@ -127,34 +138,30 @@ class EvaTextToSpeech @Inject constructor(
             return
         }
 
-        val targetLocale = when (language) {
-            EvaLanguage.HINDI, EvaLanguage.HINGLISH -> Locale("hi", "IN")
-            EvaLanguage.ENGLISH -> Locale("en", "IN")
-            EvaLanguage.RUSSIAN -> Locale("ru", "RU")
-        }
-        val langResult = engine.setLanguage(targetLocale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale.US)
-        }
+        // Automatically detect the actual script/language of EVA's response text
+        // (Cyrillic -> ru-RU, Devanagari -> hi-IN/mr-IN, Gujarati -> gu-IN, Tamil -> ta-IN,
+        // Telugu -> te-IN, Hinglish/English -> en-IN) so TTS switches Locale naturally.
+        val detectedLocale = EvaLanguageDetector.detectTtsLocale(cleanText, fallback = language)
+        val activeLocale = selectSupportedLocale(engine, detectedLocale)
 
-        val voices = engine.voices.orEmpty()
+        val voices = runCatching { engine.voices.orEmpty() }.getOrDefault(emptySet())
         val matchingSavedVoice = if (voiceName.isNotBlank()) {
-            voices.firstOrNull { it.name == voiceName && it.locale.language == targetLocale.language }
+            voices.firstOrNull { it.name == voiceName && it.locale.language == activeLocale.language }
         } else {
             null
         }
 
         if (matchingSavedVoice != null) {
-            engine.voice = matchingSavedVoice
+            runCatching { engine.voice = matchingSavedVoice }
         } else {
             val autoFemale = voices
-                .filter { it.locale.language == targetLocale.language && isLikelyFemale(it) }
+                .filter { it.locale.language == activeLocale.language && isLikelyFemale(it) }
                 .sortedByDescending { if (it.name.contains("network", true)) 0 else 1 }
                 .firstOrNull()
-                ?: voices.firstOrNull { it.locale.language == targetLocale.language }
+                ?: voices.firstOrNull { it.locale.language == activeLocale.language }
                 ?: voices.firstOrNull { it.locale.language == "en" && isLikelyFemale(it) }
             if (autoFemale != null) {
-                engine.voice = autoFemale
+                runCatching { engine.voice = autoFemale }
             }
         }
 
@@ -164,15 +171,32 @@ class EvaTextToSpeech @Inject constructor(
         audioFocusManager.requestSpeakingFocus()
         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         currentOnDone = onDone
-        val maxWaitMs = (text.length * 95L + 3500L).coerceIn(4500L, 22_000L)
+        val maxWaitMs = (cleanText.length * 95L + 3500L).coerceIn(4500L, 24_000L)
         val watchdog = Runnable { finishSpeaking() }
         watchdogRunnable = watchdog
         mainHandler.postDelayed(watchdog, maxWaitMs)
         val utteranceId = UUID.randomUUID().toString()
-        val status = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val status = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (status == TextToSpeech.ERROR) {
             finishSpeaking()
         }
+    }
+
+    private fun selectSupportedLocale(engine: TextToSpeech, desired: Locale): Locale {
+        val candidates = buildList {
+            add(desired)
+            if (desired.language == "mr") add(Locale("hi", "IN"))
+            add(Locale(desired.language))
+            add(Locale("en", "IN"))
+            add(Locale.US)
+        }
+        for (loc in candidates) {
+            val res = runCatching { engine.setLanguage(loc) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
+                return loc
+            }
+        }
+        return Locale.US
     }
 
     fun stop() {

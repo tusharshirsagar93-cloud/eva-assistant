@@ -3,6 +3,7 @@ package com.eva.assistant.ai.gemini
 import android.content.Context
 import com.eva.assistant.core.ai.AiStreamEvent
 import com.eva.assistant.core.ai.CloudAiEngine
+import com.eva.assistant.core.ai.EvaLanguageDetector
 import com.eva.assistant.core.data.preferences.EvaPreferencesRepository
 import com.eva.assistant.core.model.ChatMessage
 import com.eva.assistant.core.model.EvaConstants
@@ -26,10 +27,12 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.UnknownHostException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,12 +42,22 @@ class FirebaseGeminiEngine @Inject constructor(
     private val preferencesRepository: EvaPreferencesRepository
 ) : CloudAiEngine {
 
-    override fun isConfigured(): Boolean {
+    private fun isFirebaseLinked(): Boolean {
         return runCatching {
             val app = FirebaseApp.getInstance()
             val appId = app.options.applicationId
             appId.isNotBlank() && !appId.contains("000000000000")
         }.getOrDefault(false)
+    }
+
+    override fun isConfigured(): Boolean {
+        val prefs = runCatching {
+            kotlinx.coroutines.runBlocking { preferencesRepository.preferencesFlow.first() }
+        }.getOrNull()
+        if (prefs != null && (prefs.geminiApiKey.isNotBlank() || prefs.customAiEndpointUrl.isNotBlank())) {
+            return true
+        }
+        return isFirebaseLinked()
     }
 
     override fun streamResponse(
@@ -55,6 +68,7 @@ class FirebaseGeminiEngine @Inject constructor(
         modelOption: EvaModelOption
     ): Flow<AiStreamEvent> = flow {
         val prefs = preferencesRepository.preferencesFlow.first()
+        val geminiKey = prefs.geminiApiKey.trim()
         val customUrl = prefs.customAiEndpointUrl.trim()
         val customKey = prefs.customAiApiKey.trim()
         val customModel = prefs.customAiModelName.trim().ifBlank { "gpt-4o-mini" }
@@ -67,38 +81,100 @@ class FirebaseGeminiEngine @Inject constructor(
             ""
         }
 
-        val languageInstruction = when (language) {
-            EvaLanguage.ENGLISH -> "\nRespond in clear, natural English."
-            EvaLanguage.HINDI -> "\nRespond primarily in natural Hindi (Devanagari script or conversational Hindi)."
-            EvaLanguage.HINGLISH -> "\nRespond naturally in Hinglish or match the user's English/Hindi mix."
-            EvaLanguage.RUSSIAN -> "\nRespond naturally in fluent, conversational Russian (Cyrillic script)."
-        }
+        val detected = EvaLanguageDetector.detect(prompt, language)
+        val languageInstruction =
+            "\nDetected user language/script: ${detected.llmDirective}. " +
+                "STRICTLY reply in ${detected.llmDirective} matching the user's exact script."
 
         val fullSystemPrompt = EvaConstants.SYSTEM_INSTRUCTION + languageInstruction + memoryBlock
 
-        if (!isConfigured()) {
-            if (customUrl.isNotBlank()) {
-                val customReply = callOpenAiCompatible(
-                    endpointUrl = customUrl,
-                    apiKey = customKey,
-                    model = customModel,
-                    systemPrompt = fullSystemPrompt,
-                    history = history,
-                    prompt = prompt
-                )
-                customReply.fold(
-                    onSuccess = { text ->
-                        emit(AiStreamEvent.Completed(fullText = text, isOffline = false, modelUsed = customModel))
-                    },
-                    onFailure = { err ->
-                        emit(AiStreamEvent.Error(message = err.localizedMessage ?: "Custom AI endpoint error.", recoverable = true))
-                    }
+        // 1. Direct Gemini REST API when the user saved a Gemini API key in Settings.
+        if (geminiKey.isNotBlank()) {
+            if (!isValidGeminiApiKeyFormat(geminiKey)) {
+                emit(
+                    AiStreamEvent.Error(
+                        message = "Boss, the saved Gemini API key format looks invalid (no spaces, usually starts with 'AIza' and 25+ chars). Update it in Settings.",
+                        recoverable = true
+                    )
                 )
                 return@flow
             }
+            val directReply = callGeminiRestApi(
+                apiKey = geminiKey,
+                modelId = modelOption.modelId,
+                systemPrompt = fullSystemPrompt,
+                history = history,
+                prompt = prompt
+            )
+            directReply.fold(
+                onSuccess = { text ->
+                    emit(
+                        AiStreamEvent.Completed(
+                            fullText = text,
+                            isOffline = false,
+                            modelUsed = modelOption.displayName
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    // Fallback to custom OpenAI-compatible proxy if the user also configured one.
+                    if (customUrl.isNotBlank()) {
+                        val proxyReply = callOpenAiCompatible(
+                            endpointUrl = customUrl,
+                            apiKey = customKey,
+                            model = customModel,
+                            systemPrompt = fullSystemPrompt,
+                            history = history,
+                            prompt = prompt
+                        )
+                        if (proxyReply.isSuccess) {
+                            emit(
+                                AiStreamEvent.Completed(
+                                    fullText = proxyReply.getOrThrow(),
+                                    isOffline = false,
+                                    modelUsed = "$customModel (Proxy)"
+                                )
+                            )
+                            return@flow
+                        }
+                    }
+                    emit(
+                        AiStreamEvent.Error(
+                            message = err.message ?: "Gemini API request failed.",
+                            recoverable = true
+                        )
+                    )
+                }
+            )
+            return@flow
+        }
+
+        // 2. Custom OpenAI-compatible proxy when configured without a Gemini key.
+        if (customUrl.isNotBlank()) {
+            val customReply = callOpenAiCompatible(
+                endpointUrl = customUrl,
+                apiKey = customKey,
+                model = customModel,
+                systemPrompt = fullSystemPrompt,
+                history = history,
+                prompt = prompt
+            )
+            customReply.fold(
+                onSuccess = { text ->
+                    emit(AiStreamEvent.Completed(fullText = text, isOffline = false, modelUsed = customModel))
+                },
+                onFailure = { err ->
+                    emit(AiStreamEvent.Error(message = err.localizedMessage ?: "Custom AI endpoint error.", recoverable = true))
+                }
+            )
+            return@flow
+        }
+
+        // 3. Firebase AI Logic fallback (only when linked and user selected Online mode).
+        if (!isFirebaseLinked()) {
             emit(
                 AiStreamEvent.Error(
-                    message = "Firebase AI Logic is not yet linked. Add google-services.json or configure a Custom AI Proxy in Settings.",
+                    message = "No Gemini API key or Custom AI Proxy configured in Settings.",
                     recoverable = true
                 )
             )
@@ -147,41 +223,118 @@ class FirebaseGeminiEngine @Inject constructor(
 
         if (firebaseOutcome.isFailure) {
             val throwable = firebaseOutcome.exceptionOrNull()
-            // Automatic fallback to Custom / Russian-accessible OpenAI-compatible endpoint if configured
-            if (customUrl.isNotBlank()) {
-                val fallback = callOpenAiCompatible(
-                    endpointUrl = customUrl,
-                    apiKey = customKey,
-                    model = customModel,
-                    systemPrompt = fullSystemPrompt,
-                    history = history,
-                    prompt = prompt
-                )
-                fallback.fold(
-                    onSuccess = { text ->
-                        emit(AiStreamEvent.Completed(fullText = text, isOffline = false, modelUsed = "$customModel (Proxy)"))
-                        return@flow
-                    },
-                    onFailure = { /* fall through to friendly error */ }
-                )
-            }
-
             val friendly = when {
                 throwable?.message?.contains("429") == true ||
                     throwable?.message?.contains("quota", ignoreCase = true) == true ->
-                    "Gemini API quota limit reached right now, Boss. Switching or retrying shortly."
+                    "Gemini API quota limit reached right now, Boss. Retry shortly or enter your own API key in Settings."
                 throwable?.message?.contains("AppCheck", ignoreCase = true) == true ->
-                    "Firebase App Check verification failed. Register your debug token or release Play Integrity in Firebase Console."
+                    "Firebase App Check rejected this debug build. Enter your Gemini API key directly in Settings -> Gemini Live & API."
                 throwable?.message?.contains("deserialize", ignoreCase = true) == true ->
-                    "Gemini could not decode the response for model ${modelOption.modelId}. Check that the model ID is enabled for this Firebase project."
+                    "Gemini could not decode the response for model ${modelOption.modelId}."
                 throwable?.message?.contains("not found", ignoreCase = true) == true ||
                     throwable?.message?.contains("404") == true ->
-                    "Gemini model ${modelOption.modelId} is not available for this project, Boss."
-                language == EvaLanguage.RUSSIAN ->
-                    "Не удалось подключиться к серверу Gemini (возможно, ограничение сети в регионе). Вы можете указать рабочий AI Proxy в Настройках или использовать офлайн-команды."
-                else -> throwable?.localizedMessage ?: "Unable to reach Gemini right now."
+                    "Gemini model ${modelOption.modelId} is not enabled for this Firebase project, Boss."
+                else -> throwable?.localizedMessage
+                    ?: "Firebase Gemini failed. Enter your Gemini API key in Settings or switch to Auto (Hybrid)."
             }
             emit(AiStreamEvent.Error(message = friendly, recoverable = true))
+        }
+    }
+
+    private suspend fun callGeminiRestApi(
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        prompt: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val endpoint =
+                "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val contents = JSONArray().apply {
+                    history.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+                        .takeLast(14)
+                        .forEach { msg ->
+                            put(
+                                JSONObject()
+                                    .put("role", if (msg.role == MessageRole.USER) "user" else "model")
+                                    .put("parts", JSONArray().put(JSONObject().put("text", msg.content)))
+                            )
+                        }
+                    put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    )
+                }
+
+                val body = JSONObject()
+                    .put(
+                        "systemInstruction",
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                    )
+                    .put("contents", contents)
+                    .put(
+                        "generationConfig",
+                        JSONObject()
+                            .put("temperature", 0.7)
+                    )
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(body.toString())
+                }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
+
+                if (code !in 200..299) {
+                    val apiError = runCatching {
+                        JSONObject(responseText).optJSONObject("error")?.optString("message")
+                    }.getOrNull().orEmpty()
+                    val reason = when {
+                        code == 400 && apiError.contains("API key", ignoreCase = true) ->
+                            "Gemini rejected your API key ($apiError). Verify your key in Settings."
+                        code == 401 || code == 403 ->
+                            "Gemini authorization failed ($code): ${apiError.ifBlank { "API key invalid or Generative Language API not enabled." }}"
+                        code == 404 ->
+                            "Gemini model '$modelId' was not found ($code): ${apiError.ifBlank { "Try another model in Settings." }}"
+                        code == 429 ->
+                            "Gemini rate limit / quota exceeded (429): ${apiError.ifBlank { "Try again shortly or switch to local Termux." }}"
+                        else -> "Gemini API error ($code): ${apiError.ifBlank { responseText.take(180) }}"
+                    }
+                    error(reason)
+                }
+
+                val json = JSONObject(responseText)
+                val candidates = json.optJSONArray("candidates")
+                val parts = candidates?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                val reply = buildString {
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }
+                }.trim()
+                reply.ifBlank { "Yes Boss, I'm here." }
+            } catch (e: UnknownHostException) {
+                error("Cannot resolve generativelanguage.googleapis.com — check DNS/VPN or internet access.")
+            } catch (e: IOException) {
+                error("Network connection to Gemini failed: ${e.localizedMessage ?: "I/O error"}")
+            } finally {
+                conn.disconnect()
+            }
         }
     }
 
@@ -210,43 +363,55 @@ class FirebaseGeminiEngine @Inject constructor(
                 }
             }
 
-            val messages = JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", systemPrompt))
-                history.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
-                    .takeLast(12)
-                    .forEach { msg ->
-                        put(
-                            JSONObject()
-                                .put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
-                                .put("content", msg.content)
-                        )
-                    }
-                put(JSONObject().put("role", "user").put("content", prompt))
+            try {
+                val messages = JSONArray().apply {
+                    put(JSONObject().put("role", "system").put("content", systemPrompt))
+                    history.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+                        .takeLast(12)
+                        .forEach { msg ->
+                            put(
+                                JSONObject()
+                                    .put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
+                                    .put("content", msg.content)
+                            )
+                        }
+                    put(JSONObject().put("role", "user").put("content", prompt))
+                }
+
+                val body = JSONObject()
+                    .put("model", model)
+                    .put("messages", messages)
+                    .put("temperature", 0.7)
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(body.toString())
+                }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
+                if (code !in 200..299) {
+                    error("HTTP $code: $responseText")
+                }
+
+                val json = JSONObject(responseText)
+                val content = json.getJSONArray("choices")
+                    .getJSONObject(0)
+                    .getJSONObject("message")
+                    .getString("content")
+                    .trim()
+                content.ifBlank { "Yes Boss, I'm here." }
+            } finally {
+                conn.disconnect()
             }
+        }
+    }
 
-            val body = JSONObject()
-                .put("model", model)
-                .put("messages", messages)
-                .put("temperature", 0.7)
-
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(body.toString())
-            }
-
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val responseText = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
-            if (code !in 200..299) {
-                error("HTTP $code: $responseText")
-            }
-
-            val json = JSONObject(responseText)
-            val content = json.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-                .trim()
-            content.ifBlank { "Yes Boss, I'm here." }
+    companion object {
+        fun isValidGeminiApiKeyFormat(rawKey: String): Boolean {
+            val k = rawKey.trim()
+            if (k.length < 20 || k.any { it.isWhitespace() }) return false
+            return k.startsWith("AIza") || k.length >= 28
         }
     }
 }

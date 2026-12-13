@@ -297,6 +297,7 @@ def create_app(settings: Settings | None = None) -> Starlette:
                 device_id=body.device_id,
                 provider_override=body.provider_override,
                 concise=body.concise,
+                language=body.language,
             )
             return JSONResponse(res)
         except AuthError as exc:

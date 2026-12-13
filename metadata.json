@@ -1,0 +1,10 @@
+{
+  "name": "EVA",
+  "description": "EVA (Enhanced Virtual Assistant) — Intelligent multimodal personal AI assistant with real-time voice mode, hands-free car mode, hybrid online/offline command routing, and persistent memory vault.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

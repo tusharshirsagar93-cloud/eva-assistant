@@ -41,32 +41,58 @@ class SafeActionExecutor @Inject constructor(
 ) {
     suspend fun execute(
         request: AutomationRequest,
-        userConfirmed: Boolean = false
+        userConfirmed: Boolean = false,
+        languageCode: String? = null
     ): AutomationExecutionResult {
+        val isRu = languageCode == "ru"
         return when (request) {
             is AutomationRequest.TellTime -> {
-                val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
-                AutomationExecutionResult(true, "It's $timeStr, Boss.")
+                val locale = if (isRu) Locale("ru", "RU") else Locale.getDefault()
+                val pattern = if (isRu) "HH:mm" else "hh:mm a"
+                val timeStr = SimpleDateFormat(pattern, locale).format(Date())
+                AutomationExecutionResult(
+                    true,
+                    if (isRu) "Сейчас $timeStr, Босс." else "It's $timeStr, Boss."
+                )
             }
 
             is AutomationRequest.TellDate -> {
-                val dateStr = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.getDefault()).format(Date())
-                AutomationExecutionResult(true, "Today is $dateStr, Boss.")
+                val locale = if (isRu) Locale("ru", "RU") else Locale.getDefault()
+                val pattern = if (isRu) "EEEE, d MMMM yyyy" else "EEEE, dd MMMM yyyy"
+                val dateStr = SimpleDateFormat(pattern, locale).format(Date())
+                AutomationExecutionResult(
+                    true,
+                    if (isRu) "Сегодня $dateStr, Босс." else "Today is $dateStr, Boss."
+                )
             }
 
-            is AutomationRequest.OpenApp -> openApp(request.appName, request.packageHint)
+            is AutomationRequest.OpenApp -> openApp(request.appName, request.packageHint).let { res ->
+                if (isRu && res.success) {
+                    res.copy(message = "Открываю ${request.appName}, Босс.")
+                } else {
+                    res
+                }
+            }
 
             is AutomationRequest.CloseApp -> closeApp(request.appName)
 
-            is AutomationRequest.OpenSettings -> openSystemSettings(request.section)
+            is AutomationRequest.OpenSettings -> openSystemSettings(request.section).let { res ->
+                if (isRu && res.success) res.copy(message = "Открываю настройки устройства, Босс.") else res
+            }
 
-            is AutomationRequest.AdjustVolume -> adjustMediaVolume(request.direction)
+            is AutomationRequest.AdjustVolume -> adjustMediaVolume(request.direction).let { res ->
+                if (!isRu) res else when (request.direction) {
+                    VolumeDirection.UP -> res.copy(message = "Громкость увеличена, Босс.")
+                    VolumeDirection.DOWN -> res.copy(message = "Громкость уменьшена, Босс.")
+                    VolumeDirection.MUTE -> res.copy(message = "Звук выключен, Босс.")
+                }
+            }
 
             is AutomationRequest.SaveNote -> {
                 dataRepository.saveNote(request.title, request.content)
                 AutomationExecutionResult(
                     true,
-                    "Note saved, Boss: \"${request.title}\"."
+                    if (isRu) "Заметка сохранена, Босс: \"${request.title}\"." else "Note saved, Boss: \"${request.title}\"."
                 )
             }
 
@@ -82,7 +108,7 @@ class SafeActionExecutor @Inject constructor(
                     .format(Date(cal.timeInMillis))
                 AutomationExecutionResult(
                     true,
-                    "Reminder created for $formatted, Boss: \"${request.title}\"."
+                    if (isRu) "Напоминание создано, Босс: \"${request.title}\"." else "Reminder created for $formatted, Boss: \"${request.title}\"."
                 )
             }
 
@@ -93,24 +119,36 @@ class SafeActionExecutor @Inject constructor(
                 }
                 runCatching {
                     context.startActivity(intent)
-                    AutomationExecutionResult(true, "Opening search for \"${request.query}\", Boss.")
+                    AutomationExecutionResult(
+                        true,
+                        if (isRu) "Ищу \"${request.query}\", Босс." else "Opening search for \"${request.query}\", Boss."
+                    )
                 }.getOrElse {
                     AutomationExecutionResult(false, "I couldn't open a browser for that search, Boss.")
                 }
             }
 
-            is AutomationRequest.SearchYouTube -> searchYouTube(request.query)
+            is AutomationRequest.SearchYouTube -> searchYouTube(request.query).let { res ->
+                if (isRu && res.success) res.copy(message = "Ищу на YouTube: \"${request.query}\", Босс.") else res
+            }
 
-            is AutomationRequest.PlayYouTube -> playYouTube(request.query)
+            is AutomationRequest.PlayYouTube -> playYouTube(request.query).let { res ->
+                if (isRu && res.success) res.copy(message = "Включаю \"${request.query}\" на YouTube, Босс.") else res
+            }
 
-            is AutomationRequest.NavigateTo -> navigateTo(request.destination)
+            is AutomationRequest.NavigateTo -> navigateTo(request.destination).let { res ->
+                if (isRu && res.success) res.copy(message = "Строю маршрут до ${request.destination}, Босс.") else res
+            }
 
             is AutomationRequest.SkipAd -> skipAd()
 
             is AutomationRequest.TapOnScreen -> tapOnScreen(request.targetText)
 
             is AutomationRequest.OpenCarMode -> {
-                AutomationExecutionResult(true, "Car Mode ON, Boss. Safe driving!")
+                AutomationExecutionResult(
+                    true,
+                    if (isRu) "Режим автомобиля включён, Босс. Удачной поездки!" else "Car Mode ON, Boss. Safe driving!"
+                )
             }
 
             is AutomationRequest.AccessibilityAction -> runAccessibilityCommand(request.command)
@@ -120,7 +158,11 @@ class SafeActionExecutor @Inject constructor(
                     val target = request.recipient ?: "a WhatsApp contact"
                     return AutomationExecutionResult(
                         success = false,
-                        message = "Please confirm, Boss: open WhatsApp to draft \"${request.message}\" for $target?",
+                        message = if (isRu) {
+                            "Подтвердите, Босс: открыть WhatsApp с текстом \"${request.message}\"?"
+                        } else {
+                            "Please confirm, Boss: open WhatsApp to draft \"${request.message}\" for $target?"
+                        },
                         requiresConfirmation = true,
                         pendingRequest = request
                     )
@@ -130,7 +172,19 @@ class SafeActionExecutor @Inject constructor(
 
             is AutomationRequest.SearchLocalFiles -> searchLocalFiles(request.query)
 
-            is AutomationRequest.SetAlarm -> setAlarm(request.hour, request.minute, request.label)
+            is AutomationRequest.SetAlarm -> setAlarm(request.hour, request.minute, request.label).let { res ->
+                if (isRu && res.success && request.hour != null && request.minute != null) {
+                    val timeLabel = SimpleDateFormat("HH:mm", Locale("ru", "RU")).format(
+                        Calendar.getInstance().apply {
+                            set(Calendar.HOUR_OF_DAY, request.hour.coerceIn(0, 23))
+                            set(Calendar.MINUTE, request.minute.coerceIn(0, 59))
+                        }.time
+                    )
+                    res.copy(message = "Будильник поставлен на $timeLabel, Босс.")
+                } else {
+                    res
+                }
+            }
 
             is AutomationRequest.OpenUrl -> openUrl(request.url, request.browserPackage)
 
@@ -293,14 +347,48 @@ class SafeActionExecutor @Inject constructor(
         }
     }
 
-    private fun setAlarm(hour: Int, minute: Int, label: String?): AutomationExecutionResult {
+    private fun setAlarm(hour: Int?, minute: Int?, label: String?): AutomationExecutionResult {
+        if (hour == null || minute == null) {
+            val setupIntent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                if (!label.isNullOrBlank() && label != "EVA Alarm") {
+                    putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching {
+                context.startActivity(setupIntent)
+                AutomationExecutionResult(
+                    true,
+                    "Opening the alarm screen, Boss. Tell me the time (e.g., 7:30 AM) or save it on screen."
+                )
+            }.getOrElse {
+                val showIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(showIntent) }.fold(
+                    onSuccess = {
+                        AutomationExecutionResult(
+                            true,
+                            "Opening your Clock alarms, Boss. What time should I set the alarm for?"
+                        )
+                    },
+                    onFailure = {
+                        AutomationExecutionResult(
+                            false,
+                            "No alarm app accepted the request, Boss. Check that the Clock app is enabled and SET_ALARM permission is granted."
+                        )
+                    }
+                )
+            }
+        }
+
         val safeHour = hour.coerceIn(0, 23)
         val safeMinute = minute.coerceIn(0, 59)
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, safeHour)
             putExtra(AlarmClock.EXTRA_MINUTES, safeMinute)
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            if (!label.isNullOrBlank()) {
+            if (!label.isNullOrBlank() && label != "EVA Alarm") {
                 putExtra(AlarmClock.EXTRA_MESSAGE, label)
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
