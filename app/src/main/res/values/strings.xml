@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">EVA</string>
+    <string name="eva_tagline">Your Intelligent Personal AI</string>
+    <string name="eva_accessibility_desc">Allows EVA to perform hands-free Back, Home, Recents, and Scroll actions only when you ask.</string>
+</resources>

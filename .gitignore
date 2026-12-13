@@ -1,0 +1,10 @@
+*.apk
+*.aab
+build/
+.gradle/
+local.properties
+.idea/
+__pycache__/
+*.pyc
+venv/
+.env

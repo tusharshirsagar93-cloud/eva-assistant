@@ -1,0 +1,3 @@
+-keepattributes *Annotation*
+-keep class com.eva.assistant.** { *; }
+-dontwarn com.google.firebase.**
