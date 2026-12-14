@@ -72,21 +72,30 @@ class EvaAiRouter @Inject constructor(
         val detected = EvaLanguageDetector.detect(prompt, language)
 
         val effectiveMode = if (mode != EvaConnectionMode.AUTO) mode else prefs.connectionMode
-        val hasUserCloudConfig = prefs.geminiApiKey.isNotBlank() || prefs.customAiEndpointUrl.isNotBlank()
-        val localReachable = backendClient.isReachable()
+        val hasCustomProxy = prefs.customAiEndpointUrl.isNotBlank()
 
         when (effectiveMode) {
-            EvaConnectionMode.OFFLINE_ONLY -> {
+            EvaConnectionMode.OFFLINE_ONLY, EvaConnectionMode.AUTO -> {
                 val local = askTermux(prompt, prefs, detected.code, concise)
-                if (local != null) {
+                if (local != null && !local.text.contains("GGUF", ignoreCase = true)) {
                     send(local)
                     return@channelFlow
+                }
+                if (effectiveMode == EvaConnectionMode.AUTO && hasCustomProxy && online) {
+                    val cloudResult = askCloud(prompt, history, memories, language, modelOption) { accumulated ->
+                        send(RouteEvent.Partial(accumulated))
+                    }
+                    if (cloudResult is CloudOutcome.Success) {
+                        send(cloudResult.event)
+                        return@channelFlow
+                    }
+                    send(RouteEvent.Reset)
                 }
                 sendOfflineFallback(prompt, language, localModeActive = true)
             }
 
-            EvaConnectionMode.AUTO -> {
-                if (hasUserCloudConfig && online) {
+            EvaConnectionMode.ONLINE_ONLY -> {
+                if (hasCustomProxy && online) {
                     val cloudResult = askCloud(prompt, history, memories, language, modelOption) { accumulated ->
                         send(RouteEvent.Partial(accumulated))
                     }
@@ -106,7 +115,7 @@ class EvaAiRouter @Inject constructor(
                                 RouteEvent.Completed(
                                     text = cloudResult.message,
                                     isOffline = false,
-                                    modelUsed = "Gemini Error",
+                                    modelUsed = "Custom Proxy Error",
                                     usedCloud = false
                                 )
                             )
@@ -114,59 +123,12 @@ class EvaAiRouter @Inject constructor(
                         }
                     }
                 }
-
-                // Default zero-key path: Termux backend (127.0.0.1:8765 -> Qwen2.5) first.
                 val local = askTermux(prompt, prefs, detected.code, concise)
-                if (local != null) {
+                if (local != null && !local.text.contains("GGUF", ignoreCase = true)) {
                     send(local)
                     return@channelFlow
                 }
-                sendOfflineFallback(prompt, language, localModeActive = !online || !hasUserCloudConfig)
-            }
-
-            EvaConnectionMode.ONLINE_ONLY -> {
-                if (!hasUserCloudConfig && !cloudAiEngine.isConfigured()) {
-                    send(
-                        RouteEvent.Completed(
-                            text = missingKeyGuidance(detected.code),
-                            isOffline = false,
-                            modelUsed = "Cloud Config",
-                            usedCloud = false
-                        )
-                    )
-                    return@channelFlow
-                }
-
-                // Attempt cloud directly so real API/key/network errors are reported accurately
-                // instead of blaming NetworkMonitor falsely.
-                val cloudResult = askCloud(prompt, history, memories, language, modelOption) { accumulated ->
-                    send(RouteEvent.Partial(accumulated))
-                }
-                when (cloudResult) {
-                    is CloudOutcome.Success -> {
-                        send(cloudResult.event)
-                        return@channelFlow
-                    }
-                    is CloudOutcome.Failed -> {
-                        send(RouteEvent.Reset)
-                        if (!online) {
-                            val local = askTermux(prompt, prefs, detected.code, concise)
-                            if (local != null && !local.text.contains("GGUF", ignoreCase = true)) {
-                                send(local)
-                                return@channelFlow
-                            }
-                        }
-                        send(
-                            RouteEvent.Completed(
-                                text = cloudResult.message,
-                                isOffline = !online,
-                                modelUsed = "Gemini Error",
-                                usedCloud = false
-                            )
-                        )
-                        return@channelFlow
-                    }
-                }
+                sendOfflineFallback(prompt, language, localModeActive = true)
             }
         }
     }

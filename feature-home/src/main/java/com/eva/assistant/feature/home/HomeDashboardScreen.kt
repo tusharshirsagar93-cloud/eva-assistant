@@ -251,9 +251,9 @@ fun HomeDashboardScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = when {
-                                        isForcedOffline -> "Offline Mode (Tap to switch Online)"
-                                        state.isOnline -> "Online • ${state.preferences.selectedModel.displayName}"
-                                        else -> "Offline • No Internet"
+                                        isForcedOffline -> "Offline Device Mode (Tap for Auto)"
+                                        state.isOnline -> "Zero-Key • Local + Termux AI"
+                                        else -> "Offline • Local Device Ready"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = EvaColors.TextPrimary

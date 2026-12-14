@@ -31,8 +31,12 @@ class LocalCommandProcessor @Inject constructor(
         // Deterministic, high-confidence device intents are resolved before the generic
         // patterns below so "8:30 ka alarm" never degrades into "open Clock".
         parseAlarmCommand(cleaned, lower)?.let { return it }
+        parseTorchCommand(lower)?.let { return it }
+        parseCallCommand(cleaned, lower)?.let { return it }
+        parseWhatsAppCommand(cleaned, lower)?.let { return it }
         // Chained goals ("open Chrome and search X") must win over the single URL intent.
         parseScreenPlanCommand(cleaned, lower)?.let { return it }
+        parseTicketBookingCommand(lower)?.let { return it }
         parseOpenUrlCommand(cleaned, lower)?.let { return it }
         parseNotificationCommand(lower)?.let { return it }
 
@@ -151,12 +155,7 @@ class LocalCommandProcessor @Inject constructor(
             else -> null
         }?.let { return it }
 
-        parseTorchCommand(lower)?.let { return it }
-        parseCallCommand(cleaned, lower)?.let { return it }
-        parseWhatsAppCommand(cleaned, lower)?.let { return it }
-        parseScreenPlanCommand(cleaned, lower)?.let { return it }
-        parseTicketBookingCommand(lower)?.let { return it }
-        parseOpenUrlCommand(cleaned, lower)?.let { return it }
+
 
         return when {
             lower.contains("open my settings") || lower.contains("open settings") ||
@@ -266,35 +265,51 @@ class LocalCommandProcessor @Inject constructor(
             )
         }
 
-        val lower = input.lowercase(Locale.ROOT)
+        val lower = input.lowercase(Locale.ROOT).trim()
+        tryOfflineMath(lower)?.let { mathReply ->
+            return OfflineResponse(replyText = mathReply, handledAsAction = true)
+        }
         val reply = when {
-            lower.contains("hello") || lower.contains("hi") || lower.contains("namaste") || lower.contains("hey eva") ||
+            Regex("(^|\b)(hello|hi|hey|namaste|hlo|helo)(\b|$)").containsMatchIn(lower) ||
+                lower.contains("kaise ho") || lower.contains("kaisi ho") || lower.contains("kya haal") ||
+                lower.contains("good morning") || lower.contains("good afternoon") ||
+                lower.contains("good evening") || lower.contains("good night") ||
                 lower.contains("привет") || lower.contains("здравствуй") || lower.contains("добрый") || lower.contains("доброе") ->
                 when (detected.code) {
-                    "ru" -> "Да, Босс, я готова! Сейчас включён локальный режим: я могу открыть приложения, включить YouTube, сохранить заметку или подсказать время."
-                    "hi" -> "जी बॉस, मैं तैयार हूँ! अभी लोकल मोड चालू है — आप ऐप्स खोलने, YouTube चलाने, नोट्स, अलार्म या समय पूछ सकते हैं।"
-                    "mr" -> "हो बॉस, मी तयार आहे! सध्या लोकल मोड चालू आहे — तुम्ही अ‍ॅप्स उघडणे, YouTube, नोट्स, अलार्म किंवा वेळ विचारू शकता."
-                    "gu" -> "હા બોસ, હું તૈયાર છું! અત્યારે લોકલ મોડ ચાલુ છે — તમે એપ્સ ખોલવા, YouTube, નોટ્સ કે સમય પૂછી શકો છો."
-                    "hinglish" -> "Ji Boss, main taiyaar hoon! Abhi local mode active hai — aap apps open, YouTube play, alarm, notes ya navigation bol sakte hain."
-                    else -> "Yes Boss, I'm ready! Local device mode is active — I can open apps, play YouTube, set alarms, save notes, adjust volume, or navigate."
+                    "ru" -> "Да, Босс, я готова! Фонарик, звонки, WhatsApp, будильник, браузер, YouTube и заметки работают локально без ключа."
+                    "hi" -> "जी बॉस, मैं बिल्कुल ठीक और तैयार हूँ! टॉर्च, कॉल, WhatsApp, अलार्म, ब्राउज़र, YouTube और नोट्स सब ऑफ़लाइन काम कर रहे हैं।"
+                    "hinglish" -> "Hello Boss, main bilkul theek hoon aur ready hoon! Torch, Call, WhatsApp, Alarm, BookMyShow/IRCTC, YouTube aur Notes sab bina API key ke chal rahe hain."
+                    else -> "Hello Boss, I'm ready! Torch, Calls, WhatsApp, Browser, Alarms, YouTube, Notes and Screen control all work locally without any API key."
                 }
-            lower.contains("who are you") || lower.contains("tum kaun ho") || lower.contains("кто ты") ->
+            lower.contains("thank") || lower.contains("shukriya") || lower.contains("dhanyawad") ||
+                lower.contains("thanks") || lower.contains("спасибо") || lower == "ok" || lower == "okay" || lower == "nice" ->
                 when (detected.code) {
-                    "ru" -> "Я EVA — ваш персональный голосовой ассистент, Босс. Сейчас работаю локально на устройстве."
-                    "hi" -> "मैं EVA हूँ — आपकी पर्सनल असिस्टेंट, बॉस। अभी मैं आपके डिवाइस पर लोकल मोड में काम कर रही हूँ।"
-                    "hinglish" -> "Main EVA hoon — aapki personal AI assistant, Boss. Abhi device par local mode active hai."
-                    else -> "I'm EVA — your Enhanced Virtual Assistant, Boss. Currently running locally on your device."
+                    "ru" -> "Всегда пожалуйста, Босс! Скажите, что нужно сделать дальше."
+                    "hi" -> "आपका स्वागत है, बॉस! बताइए आगे क्या करना है?"
+                    "hinglish" -> "Welcome Boss! Batayein ab aur kya kaam karna hai?"
+                    else -> "Anytime, Boss! What would you like me to do next?"
+                }
+            lower.contains("what can you do") || lower.contains("kya kar sakti") || lower.contains("kya kya kar") ||
+                lower.contains("help") || lower.contains("commands") || lower.contains("मदद") || lower.contains("क्या कर सकती") ->
+                when (detected.code) {
+                    "ru" -> "Босс, я могу: включить фонарик, позвонить контакту, написать черновик в WhatsApp, открыть сайт/билеты, поставить будильник, включить YouTube, сохранить заметку и управлять экраном."
+                    "hi" -> "बॉस, मैं कर सकती हूँ: टॉर्च ON/OFF, कॉल लगाना, WhatsApp पर मैसेज लिखना, Chrome में BookMyShow/IRCTC खोलना, अलार्म, YouTube, नोट्स और स्क्रीन टैप/टाइप।"
+                    "hinglish" -> "Boss, main ye sab offline/bina key ke kar sakti hoon: 1) Torch on/off, 2) Call [naam/number], 3) WhatsApp pe [naam] ko message type, 4) Ticket/Chrome (BookMyShow/IRCTC/RedBus), 5) Alarm, YouTube, Maps, Notes aur Screen Tap/Type."
+                    else -> "Boss, without any API key I can toggle Torch, Call contacts, draft WhatsApp messages, open BookMyShow/IRCTC/Chrome, set Alarms, play YouTube, save Notes/Reminders, and tap/type on screen."
+                }
+            lower.contains("who are you") || lower.contains("tum kaun ho") || lower.contains("who made you") || lower.contains("кто ты") ->
+                when (detected.code) {
+                    "ru" -> "Я EVA — ваш персональный голосовой ассистент, Босс. Работаю локально на устройстве."
+                    "hi" -> "मैं EVA हूँ — आपकी पर्सनल AI असिस्टेंट, बॉस। मैं सीधे आपके डिवाइस पर काम करती हूँ।"
+                    "hinglish" -> "Main EVA hoon — aapki personal AI assistant, Boss. Abhi main bina kisi API key ke seedhe aapke phone par chal rahi hoon."
+                    else -> "I'm EVA — your Enhanced Virtual Assistant, Boss, running directly on your device without needing any cloud API key."
                 }
             else ->
                 when (detected.code) {
-                    "ru" -> "Босс, локальный ИИ-сервер сейчас не отвечает. Я всё равно могу выполнить команды устройства: время, дата, будильник, YouTube, заметки и навигация."
-                    "hi" -> "बॉस, लोकल AI सर्वर अभी जवाब नहीं दे रहा है, लेकिन मैं डिवाइस कमांड्स जैसे समय, तारीख, अलार्म, YouTube, नोट्स और नेविगेशन तुरंत कर सकती हूँ।"
-                    "mr" -> "बॉस, लोकल AI सर्व्हर सध्या उपलब्ध नाही, पण मी वेळ, तारीख, अलार्म, YouTube, नोट्स आणि नेव्हिगेशन लगेच करू शकते."
-                    "gu" -> "બોસ, લોકલ AI સર્વર અત્યારે ઉપલબ્ધ નથી, પણ હું સમય, તારીખ, અલાર્મ, YouTube, નોટ્સ અને નેવિગેશન તરત કરી શકું છું."
-                    "ta" -> "பாஸ், லோக்கல் AI சர்வர் இப்போது பதிலளிக்கவில்லை, ஆனால் நேரம், தேதி, அலாரம், YouTube மற்றும் ஆப்ஸ் திறக்க முடியும்."
-                    "te" -> "బాస్, లోకల్ AI సర్వర్ ఇప్పుడు అందుబాటులో లేదు, కానీ నేను సమయం, తేదీ, అలారం, YouTube మరియు యాప్స్ ఓపెన్ చేయగలను."
-                    "hinglish" -> "Boss, local AI server (port 8765) abhi respond nahi kar raha hai. Lekin main local commands jaise alarm, time, date, YouTube play, notes aur navigation turant kar sakti hoon."
-                    else -> "Boss, the local AI engine isn't responding right now, but I can still handle device commands like alarms, YouTube playback, opening apps, notes, reminders, volume, and navigation."
+                    "ru" -> "Босс, для свободного диалога запустите Qwen в Termux (:8765), а команды телефона (фонарик, звонки, WhatsApp, браузер, будильник) работают прямо сейчас."
+                    "hi" -> "बॉस, सामान्य सवाल-जवाब के लिए Termux में Qwen बैकएंड (:8765) चलाएँ। फ़ोन कमांड्स (टॉर्च, कॉल, WhatsApp, टिकट, अलार्म) अभी बिना इंटरनेट चल रहे हैं।"
+                    "hinglish" -> "Boss, free-form AI chat ke liye Termux mein Qwen backend (:8765) start karein — baaki phone commands (Torch, Call, WhatsApp, Chrome/Tickets, Alarm, YouTube) bina kisi key ke abhi kaam kar rahe hain."
+                    else -> "Boss, start the Termux Qwen backend (:8765) for open-ended AI chat. All device commands (Torch, Calls, WhatsApp, Tickets, Alarms, YouTube) work locally right now."
                 }
         }
         return OfflineResponse(replyText = reply, handledAsAction = false)
@@ -457,6 +472,40 @@ class LocalCommandProcessor @Inject constructor(
         )
     }
 
+    private fun tryOfflineMath(lower: String): String? {
+        Regex("(\\d+(?:\\.\\d+)?)\\s*(?:ka|of)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)").find(lower)?.let { m ->
+            val base = m.groupValues[1].toDoubleOrNull()
+            val pct = m.groupValues[2].toDoubleOrNull()
+            if (base != null && pct != null) {
+                val res = (base * pct) / 100.0
+                val out = if (res % 1.0 == 0.0) res.toLong().toString() else "%.2f".format(Locale.US, res).trimEnd('0').trimEnd('.')
+                return "Answer hai $out, Boss."
+            }
+        }
+        Regex("(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)\\s*(?:of|ka)\\s*(\\d+(?:\\.\\d+)?)").find(lower)?.let { m ->
+            val pct = m.groupValues[1].toDoubleOrNull()
+            val base = m.groupValues[2].toDoubleOrNull()
+            if (pct != null && base != null) {
+                val res = (base * pct) / 100.0
+                val out = if (res % 1.0 == 0.0) res.toLong().toString() else "%.2f".format(Locale.US, res).trimEnd('0').trimEnd('.')
+                return "Answer hai $out, Boss."
+            }
+        }
+        val expr = Regex("(\\d+(?:\\.\\d+)?)\\s*([+\\-*/x×÷])\\s*(\\d+(?:\\.\\d+)?)").find(lower) ?: return null
+        val a = expr.groupValues[1].toDoubleOrNull() ?: return null
+        val op = expr.groupValues[2]
+        val b = expr.groupValues[3].toDoubleOrNull() ?: return null
+        val res = when (op) {
+            "+" -> a + b
+            "-" -> a - b
+            "*", "x", "×" -> a * b
+            "/", "÷" -> if (b != 0.0) a / b else return "Zero se divide nahi kar sakte, Boss."
+            else -> return null
+        }
+        val out = if (res % 1.0 == 0.0) res.toLong().toString() else "%.4f".format(Locale.US, res).trimEnd('0').trimEnd('.')
+        return "Answer hai $out, Boss."
+    }
+
     private fun parseTorchCommand(lower: String): AutomationRequest.SetTorch? {
         val mentionsTorch = lower.contains("torch") || lower.contains("trouch") ||
             lower.contains("toruch") || lower.contains("flashlight") ||
@@ -468,7 +517,7 @@ class LocalCommandProcessor @Inject constructor(
             "(?i)(^|\\s)(off|band|bujhao|disable|stop|close|vykluch|выключи|выкл|बंद|बुझाओ)(\\s|$)"
         ).containsMatchIn(lower)
         val wantsOn = Regex(
-            "(?i)(^|\\s)(on|chalu|jalao|jalo|enable|start|open|karo|kar|kardo|vkluch|включи|вкл|चालू|जलाओ|ऑन)(\\s|$)"
+            "(?i)(^|\\s)(on|chalu|jalao|jalo|enable|start|open|karo|kro|kar|kr|kardo|vkluch|включи|вкл|चालू|जलाओ|ऑन)(\\s|$)"
         ).containsMatchIn(lower)
         if (!wantsOff && !wantsOn) return null
         return AutomationRequest.SetTorch(enabled = !wantsOff)
@@ -481,8 +530,10 @@ class LocalCommandProcessor @Inject constructor(
 
         val hasCallIntent = lower.startsWith("call ") || lower.startsWith("dial ") ||
             lower.contains("ko call") || lower.contains("ko phone") ||
-            lower.contains("call karo") || lower.contains("call kar") ||
+            lower.contains("call karo") || lower.contains("call kro") ||
+            lower.contains("call kar") || lower.contains("call kr") ||
             lower.contains("call lagao") || lower.contains("phone lagao") ||
+            lower.contains("phone karo") || lower.contains("phone kro") ||
             lower.contains("कॉल करो") || lower.contains("फोन लगाओ") ||
             lower.startsWith("позвони ") || lower.startsWith("набери ")
         if (!hasCallIntent) return null
@@ -490,7 +541,7 @@ class LocalCommandProcessor @Inject constructor(
         val target = cleaned
             .replace(
                 Regex(
-                    "(?i)(\\bplease\\b|\\bek\\s+kaam\\s+karo\\b|\\babhi\\b|\\bmujhe\\b|\\bmere\\b|\\bcall\\s+karo\\b|\\bcall\\s+kar\\s+do\\b|\\bcall\\s+kar\\b|\\bcall\\s+lagao\\b|\\bphone\\s+lagao\\b|\\bphone\\s+karo\\b|\\bphone\\s+call\\b|\\bcall\\b|\\bdial\\b|\\bko\\b|\\bpar\\b|\\bpe\\b|\\bto\\b|\\bmake\\s+a\\b|कॉल\\s+करो|फोन\\s+लगाओ|को|позвони|набери)"
+                    "(?i)(\\bplease\\b|\\bek\\s+kaam\\s+karo\\b|\\bek\\s+kaam\\b|\\babhi\\b|\\bmujhe\\b|\\bmere\\b|\\bsim\\s*\\d*\\s*se\\b|\\bsim\\s*\\d*\\b|\\bse\\b|\\bcall\\s+karo\\b|\\bcall\\s+kro\\b|\\bcall\\s+kar\\s+do\\b|\\bcall\\s+kar\\b|\\bcall\\s+kr\\b|\\bcall\\s+lagao\\b|\\bphone\\s+lagao\\b|\\bphone\\s+karo\\b|\\bphone\\s+kro\\b|\\bphone\\s+call\\b|\\bcall\\b|\\bdial\\b|\\bkaro\\b|\\bkro\\b|\\bkr\\b|\\bko\\b|\\bpar\\b|\\bpe\\b|\\bto\\b|\\bmake\\s+a\\b|कॉल\\s+करो|फोन\\s+लगाओ|को|позвони|набери)"
                 ),
                 " "
             )
@@ -532,7 +583,7 @@ class LocalCommandProcessor @Inject constructor(
         }
 
         msg = msg
-            .replace(Regex("(?i)(\\b(?:whatsapp|whatsap|par|pe|mein|me|message|msg|draft|send|type|likho|likh|bhejo|karo|kar\\s+do|kar|ki|that|saying|khol\\s+ke|open\\s+karke|please)\\b|ватсап|напиши\\s+в|отправь\\s+в|сообщение\\s+в)"), " ")
+            .replace(Regex("(?i)(\\b(?:whatsapp|whatsap|par|pe|mein|me|message|msg|draft|send|type|likho|likh|bhejo|karo|kro|kr|kar\\s+do|kar|ki|that|saying|khol\\s+ke|open\\s+karke|please)\\b|ватсап|напиши\\s+в|отправь\\s+в|сообщение\\s+в)"), " ")
             .replace(Regex("^[:\\s,\\-]+|[:\\s,\\-]+$"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -543,6 +594,7 @@ class LocalCommandProcessor @Inject constructor(
 
     private fun parseTicketBookingCommand(lower: String): AutomationRequest.OpenUrl? {
         val mentionsTicket = lower.contains("ticket") || lower.contains("टिकट") || lower.contains("билет") ||
+            lower.contains("bookmyshow") || lower.contains("book my show") ||
             ((lower.contains("book") || lower.contains("बुक")) &&
                 (lower.contains("movie") || lower.contains("train") || lower.contains("bus") ||
                     lower.contains("flight") || lower.contains("show") || lower.contains("browser") ||

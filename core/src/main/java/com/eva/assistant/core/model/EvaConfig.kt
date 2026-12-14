@@ -47,9 +47,9 @@ enum class EvaLanguage(val code: String, val displayName: String, val localeTag:
 }
 
 enum class EvaConnectionMode(val displayName: String) {
-    AUTO("Auto (Hybrid)"),
-    ONLINE_ONLY("Online (Gemini)"),
-    OFFLINE_ONLY("Offline (Local)")
+    AUTO("Auto (Offline-First)"),
+    ONLINE_ONLY("Custom Proxy AI"),
+    OFFLINE_ONLY("Offline Only (Device)")
 }
 
 enum class EvaModelOption(val modelId: String, val displayName: String, val badge: String) {

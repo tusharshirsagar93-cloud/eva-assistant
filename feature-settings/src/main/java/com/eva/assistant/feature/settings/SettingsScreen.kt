@@ -327,101 +327,15 @@ fun SettingsScreen(
                         }
                     }
 
-                    // Gemini Live Real-Time Multilingual Voice
+                    // Zero-Key Offline AI & Connection Mode
                     item {
-                        var liveKey by remember(prefs.geminiApiKey) { mutableStateOf(prefs.geminiApiKey) }
-                        var liveVoice by remember(prefs.liveVoiceName) { mutableStateOf(prefs.liveVoiceName.ifBlank { "Aoede" }) }
-                        var showLiveVoiceMenu by remember { mutableStateOf(false) }
-                        var liveSaved by remember { mutableStateOf(false) }
-                        val liveVoices = listOf(
-                            "Aoede" to "Aoede (Warm Female)",
-                            "Kore" to "Kore (Clear Female)",
-                            "Leda" to "Leda (Soft Female)",
-                            "Zephyr" to "Zephyr (Bright Female)"
-                        )
-
-                        SettingsSectionCard(title = "Gemini Live Voice (Auto EN / HI / RU)") {
+                        SettingsSectionCard(title = "Offline AI & Connection Mode (No API Key Needed)") {
                             Text(
-                                text = "Paste your Google AI Studio Gemini API Key for JARVIS-grade real-time voice that understands & speaks English, Hindi, and Russian automatically.",
+                                text = "Zero-Key Mode Active: Torch, Calls, WhatsApp, Browser, Alarms, Notes & Accessibility run directly on your device without any Google API key.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = EvaColors.TextSecondary
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = if (prefs.geminiApiKey.isNotBlank()) {
-                                    "Status: Live Key Active (${prefs.geminiApiKey.take(8)}...)"
-                                } else {
-                                    "Status: No Live Key saved yet"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (prefs.geminiApiKey.isNotBlank()) EvaColors.OnlineGreen else EvaColors.OfflineAmber
+                                color = EvaColors.OnlineGreen
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = liveKey,
-                                onValueChange = { liveKey = it; liveSaved = false },
-                                label = { Text("Gemini API Key") },
-                                placeholder = { Text("AIzaSy...") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Box {
-                                ClickableSettingRow(
-                                    title = "EVA Live Female Voice",
-                                    value = liveVoices.firstOrNull { it.first == liveVoice }?.second ?: liveVoice,
-                                    onClick = { showLiveVoiceMenu = true }
-                                )
-                                DropdownMenu(
-                                    expanded = showLiveVoiceMenu,
-                                    onDismissRequest = { showLiveVoiceMenu = false }
-                                ) {
-                                    liveVoices.forEach { (id, label) ->
-                                        DropdownMenuItem(
-                                            text = { Text(label) },
-                                            onClick = {
-                                                liveVoice = id
-                                                liveSaved = false
-                                                showLiveVoiceMenu = false
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Get API Key", color = EvaColors.CyanGlow)
-                                }
-                                Button(
-                                    onClick = {
-                                        onSaveGeminiLiveConfig(liveKey, liveVoice)
-                                        liveSaved = true
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = EvaColors.PurplePrimary),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(if (liveSaved) "Live Key Saved!" else "Save Live Key", color = Color.White)
-                                }
-                            }
-                        }
-                    }
-
-                    // Gemini & Hybrid AI Configuration
-                    item {
-                        SettingsSectionCard(title = "Gemini AI & Offline Mode") {
                             Box {
                                 ClickableSettingRow(
                                     title = "Connection Mode",
@@ -443,76 +357,12 @@ fun SettingsScreen(
                                     }
                                 }
                             }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Box {
-                                ClickableSettingRow(
-                                    title = "Gemini Model",
-                                    value = prefs.selectedModel.displayName,
-                                    onClick = { showModelMenu = true }
-                                )
-                                DropdownMenu(
-                                    expanded = showModelMenu,
-                                    onDismissRequest = { showModelMenu = false }
-                                ) {
-                                    EvaModelOption.entries.forEach { model ->
-                                        DropdownMenuItem(
-                                            text = { Text("${model.displayName} (${model.modelId})") },
-                                            onClick = {
-                                                onSelectModel(model)
-                                                showModelMenu = false
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = if (state.isFirebaseConfigured) {
-                                    "Firebase AI Logic + App Check: Linked"
-                                } else {
-                                    "Firebase AI Logic: Template google-services.json detected — add your Firebase google-services.json to enable cloud Gemini."
-                                },
+                                text = "For offline AI Q&A chat, keep Termux EVA backend (:8765) running with your local Qwen GGUF model.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (state.isFirebaseConfigured) EvaColors.OnlineGreen else EvaColors.OfflineAmber
+                                color = EvaColors.TextSecondary
                             )
-
-                            val clipboardManager = LocalClipboardManager.current
-                            var tokenCopied by remember { mutableStateOf(false) }
-                            val debugToken = remember {
-                                runCatching {
-                                    val prefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
-                                    val storeFile = prefsDir.listFiles()?.firstOrNull {
-                                        it.name.startsWith("com.google.firebase.appcheck.debug.store.") && it.name.endsWith(".xml")
-                                    }
-                                    storeFile?.let { file ->
-                                        val prefName = file.name.removeSuffix(".xml")
-                                        context.getSharedPreferences(prefName, Context.MODE_PRIVATE)
-                                            .getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null)
-                                    }
-                                }.getOrNull()
-                            }
-                            if (!debugToken.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "App Check Debug Token: $debugToken",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = EvaColors.TextSecondary
-                                )
-                                TextButton(
-                                    onClick = {
-                                        clipboardManager.setText(AnnotatedString(debugToken))
-                                        tokenCopied = true
-                                    }
-                                ) {
-                                    Text(
-                                        text = if (tokenCopied) "Debug Token Copied!" else "Copy App Check Debug Token",
-                                        color = EvaColors.CyanGlow
-                                    )
-                                }
-                            }
                         }
                     }
 

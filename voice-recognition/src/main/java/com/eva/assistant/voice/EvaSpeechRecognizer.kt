@@ -160,7 +160,12 @@ class EvaSpeechRecognizer @Inject constructor(
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Listening timed out"
                         SpeechRecognizer.ERROR_CLIENT,
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                        11, 12, 13 -> "Reconnecting mic, retrying"
+                        12, 13 -> if (preferOffline) {
+                            "Offline voice pack missing. Download it in Phone Settings or switch to Auto mode."
+                        } else {
+                            "Reconnecting mic, retrying"
+                        }
+                        11 -> "Reconnecting mic, retrying"
                         else -> "Speech error ($error)"
                     }
                     onError(msg)

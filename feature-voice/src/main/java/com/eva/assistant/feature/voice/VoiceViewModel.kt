@@ -84,6 +84,8 @@ class VoiceViewModel @Inject constructor(
     private var awaitingAlarmTime = false
     private var pendingAlarmLabel: String? = null
     private var consecutiveSpeechErrors = 0
+    private var manuallyPaused = false
+    private var lastObservedMode: EvaConnectionMode? = null
 
     init {
         // When a hands-free screen plan finishes, hand the mic back to the user.
@@ -92,6 +94,21 @@ class VoiceViewModel @Inject constructor(
                 if (progress != null && progress.finished) {
                     if (continuousMode.value && voiceState.value != VoiceUiState.PAUSED) {
                         scheduleContinuousRestart(800L)
+                    }
+                }
+            }
+        }
+        // Reset error lock when connection mode changes so mic never stays stuck PAUSED.
+        viewModelScope.launch {
+            preferencesRepository.preferencesFlow.collect { prefs ->
+                val prev = lastObservedMode
+                lastObservedMode = prefs.connectionMode
+                if (prev != null && prev != prefs.connectionMode) {
+                    consecutiveSpeechErrors = 0
+                    manuallyPaused = false
+                    if (voiceState.value == VoiceUiState.PAUSED) {
+                        continuousMode.value = true
+                        startListeningInternal()
                     }
                 }
             }
@@ -145,8 +162,17 @@ class VoiceViewModel @Inject constructor(
                 CarMediaAction.SKIP_AD -> runQuickAutomation(AutomationRequest.SkipAd)
             }
         }
-        if (hasAutoStarted) return
+        if (hasAutoStarted) {
+            if (voiceState.value == VoiceUiState.PAUSED && !manuallyPaused) {
+                consecutiveSpeechErrors = 0
+                continuousMode.value = true
+                startListeningInternal()
+            }
+            return
+        }
         hasAutoStarted = true
+        manuallyPaused = false
+        consecutiveSpeechErrors = 0
         continuousMode.value = true
         startListeningInternal()
     }
@@ -156,34 +182,31 @@ class VoiceViewModel @Inject constructor(
         isCarAudioConnected.value = audioFocusManager.isCarOrBluetoothAudioConnected()
         when (voiceState.value) {
             VoiceUiState.SPEAKING -> {
-                if (geminiLiveClient.isActiveNow) {
-                    geminiLiveClient.cutIn { newState -> voiceState.value = newState }
-                } else {
-                    textToSpeech.stop()
-                    continuousMode.value = true
-                    startListeningInternal()
-                }
+                manuallyPaused = false
+                consecutiveSpeechErrors = 0
+                textToSpeech.stop()
+                continuousMode.value = true
+                startListeningInternal()
             }
             VoiceUiState.LISTENING -> {
+                manuallyPaused = true
                 continuousMode.value = false
                 geminiLiveClient.stop()
                 speechRecognizer.stopListening()
                 voiceState.value = VoiceUiState.PAUSED
             }
             VoiceUiState.PAUSED, VoiceUiState.IDLE -> {
+                manuallyPaused = false
+                consecutiveSpeechErrors = 0
                 continuousMode.value = true
                 startListeningInternal()
             }
             VoiceUiState.THINKING -> {
                 queryJob?.cancel()
-                if (geminiLiveClient.isActiveNow) {
-                    continuousMode.value = false
-                    geminiLiveClient.stop()
-                    voiceState.value = VoiceUiState.PAUSED
-                } else {
-                    continuousMode.value = true
-                    startListeningInternal()
-                }
+                manuallyPaused = false
+                consecutiveSpeechErrors = 0
+                continuousMode.value = true
+                startListeningInternal()
             }
         }
     }
@@ -192,9 +215,12 @@ class VoiceViewModel @Inject constructor(
         restartJob?.cancel()
         queryJob?.cancel()
         if (voiceState.value == VoiceUiState.PAUSED) {
+            manuallyPaused = false
+            consecutiveSpeechErrors = 0
             continuousMode.value = true
             startListeningInternal()
         } else {
+            manuallyPaused = true
             continuousMode.value = false
             geminiLiveClient.stop()
             speechRecognizer.cancel()
@@ -264,17 +290,9 @@ class VoiceViewModel @Inject constructor(
                     CarMediaAction.SKIP_AD -> runQuickAutomation(AutomationRequest.SkipAd)
                 }
             }
+            geminiLiveClient.stop()
             val prefs = preferencesRepository.preferencesFlow.first()
             val online = networkMonitor.isCurrentlyOnline()
-            val canUseLive = prefs.geminiApiKey.isNotBlank() &&
-                online &&
-                prefs.connectionMode != EvaConnectionMode.OFFLINE_ONLY
-
-            if (canUseLive) {
-                startGeminiLiveSession(prefs)
-                return@launch
-            }
-
             val preferOffline = prefs.connectionMode == EvaConnectionMode.OFFLINE_ONLY || !online
             voiceState.value = VoiceUiState.LISTENING
             speechRecognizer.startListening(
@@ -289,6 +307,7 @@ class VoiceViewModel @Inject constructor(
                 onError = { errMsg ->
                     val isPerm = errMsg.contains("permission", true)
                     val noPack = errMsg.contains("offline pack", true) ||
+                        errMsg.contains("offline voice pack", true) ||
                         errMsg.contains("not available", true)
                     val isTrans = errMsg.contains("busy", true) ||
                         errMsg.contains("Reconnecting mic", true) ||
@@ -298,11 +317,12 @@ class VoiceViewModel @Inject constructor(
                         assistantReply.value = errMsg
                     }
                     val retry = continuousMode.value &&
+                        !manuallyPaused &&
                         voiceState.value != VoiceUiState.PAUSED &&
-                        !isPerm && !noPack && consecutiveSpeechErrors < 3
+                        !isPerm && !noPack && consecutiveSpeechErrors < 5
                     if (retry) {
                         consecutiveSpeechErrors += 1
-                        val ms = minOf(1200L + consecutiveSpeechErrors * 600L, 4200L)
+                        val ms = minOf(1200L + consecutiveSpeechErrors * 500L, 3800L)
                         scheduleContinuousRestart(ms)
                     } else {
                         voiceState.value = VoiceUiState.PAUSED
@@ -670,6 +690,7 @@ class VoiceViewModel @Inject constructor(
         listenJob?.cancel()
         queryJob?.cancel()
         hasAutoStarted = false
+        manuallyPaused = false
         consecutiveSpeechErrors = 0
         awaitingAlarmTime = false
         pendingAlarmLabel = null
