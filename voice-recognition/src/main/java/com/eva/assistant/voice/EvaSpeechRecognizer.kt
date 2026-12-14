@@ -128,7 +128,8 @@ class EvaSpeechRecognizer @Inject constructor(
 
                     // Automatic recovery when Android 13+ language detection or offline pack
                     // raises ERROR_LANGUAGE_NOT_SUPPORTED (12) / ERROR_LANGUAGE_UNAVAILABLE (13).
-                    if ((error == 12 || error == 13) && fallbackAttempt < 2) {
+                    val maxFallbacks = if (allowOnlineFallback) 2 else 1
+                if ((error == 12 || error == 13) && fallbackAttempt < maxFallbacks) {
                         val nextPreferOffline = if (allowOnlineFallback) false else preferOffline
                         val nextTag = if (!allowOnlineFallback && preferOffline && languageTag != "en-IN") {
                             "en-IN"
@@ -204,7 +205,7 @@ class EvaSpeechRecognizer @Inject constructor(
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4500L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
-                if (enableMultiLangDetection) {
+                if (enableMultiLangDetection && !preferOffline) {
                     putExtra(EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                     putStringArrayListExtra(
                         EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,

@@ -49,10 +49,10 @@ enum class EvaModelOption(val modelId: String, val displayName: String, val badg
     // The previous placeholder IDs ("gemini-3.5-flash-lite" / "gemini-3.6-flash")
     // do not exist on the Generative Language API, which is exactly what produced
     // "Something went wrong while trying to deserialize a response from the server."
-    GEMINI_4_HYDROGEN("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast"),
-    GEMINI_3_8_FLASH("gemini-2.5-flash", "Gemini 2.5 Flash", "Balanced"),
-    GEMINI_3_5_FLASH_LITE("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", "Lite"),
-    GEMINI_4_NEON("gemini-2.5-pro", "Gemini 2.5 Pro", "Pro")
+    GEMINI_4_HYDROGEN("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Fast"),
+    GEMINI_3_8_FLASH("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Balanced"),
+    GEMINI_3_5_FLASH_LITE("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Lite"),
+    GEMINI_4_NEON("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Pro")
 }
 
 enum class VoiceUiState {

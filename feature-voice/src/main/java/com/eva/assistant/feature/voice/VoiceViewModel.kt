@@ -287,22 +287,25 @@ class VoiceViewModel @Inject constructor(
                     handleSpokenQuery(spoken)
                 },
                 onError = { errMsg ->
-                    val isPermissionError = errMsg.contains("permission", ignoreCase = true)
-                    val isTransient = errMsg.contains("busy", ignoreCase = true) ||
-                        errMsg.contains("Reconnecting mic", ignoreCase = true) ||
-                        errMsg.contains("Didn't catch", ignoreCase = true) ||
-                        errMsg.contains("timed out", ignoreCase = true) ||
-                        errMsg.contains("offline pack", ignoreCase = true) ||
-                        errMsg.contains("Speech error", ignoreCase = true)
-                    if (!isTransient) {
+                    val isPerm = errMsg.contains("permission", true)
+                    val noPack = errMsg.contains("offline pack", true) ||
+                        errMsg.contains("not available", true)
+                    val isTrans = errMsg.contains("busy", true) ||
+                        errMsg.contains("Reconnecting mic", true) ||
+                        errMsg.contains("catch", true) ||
+                        errMsg.contains("timed out", true)
+                    if (!isTrans || consecutiveSpeechErrors >= 2) {
                         assistantReply.value = errMsg
                     }
-                    if (continuousMode.value && voiceState.value != VoiceUiState.PAUSED && !isPermissionError) {
+                    val retry = continuousMode.value &&
+                        voiceState.value != VoiceUiState.PAUSED &&
+                        !isPerm && !noPack && consecutiveSpeechErrors < 3
+                    if (retry) {
                         consecutiveSpeechErrors += 1
-                        val backoffMs = minOf(1100L + consecutiveSpeechErrors * 450L, 4200L)
-                        scheduleContinuousRestart(backoffMs)
+                        val ms = minOf(1200L + consecutiveSpeechErrors * 600L, 4200L)
+                        scheduleContinuousRestart(ms)
                     } else {
-                        voiceState.value = VoiceUiState.IDLE
+                        voiceState.value = VoiceUiState.PAUSED
                     }
                 }
             )
@@ -408,13 +411,18 @@ class VoiceViewModel @Inject constructor(
                             transcript.value = spoken
                             handleSpokenQuery(spoken)
                         },
-                        onError = {
-                            if (continuousMode.value && voiceState.value != VoiceUiState.PAUSED) {
+                        onError = { err ->
+                            assistantReply.value = err
+                            val retry = continuousMode.value &&
+                                voiceState.value != VoiceUiState.PAUSED &&
+                                !err.contains("offline pack", true) &&
+                                consecutiveSpeechErrors < 2
+                            if (retry) {
                                 consecutiveSpeechErrors += 1
-                                val backoffMs = minOf(1100L + consecutiveSpeechErrors * 450L, 4200L)
-                                scheduleContinuousRestart(backoffMs)
+                                val ms = minOf(1500L + consecutiveSpeechErrors * 600L, 4200L)
+                                scheduleContinuousRestart(ms)
                             } else {
-                                voiceState.value = VoiceUiState.IDLE
+                                voiceState.value = VoiceUiState.PAUSED
                             }
                         }
                     )
