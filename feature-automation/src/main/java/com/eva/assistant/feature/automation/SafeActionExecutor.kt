@@ -173,11 +173,13 @@ class SafeActionExecutor @Inject constructor(
             is AutomationRequest.SearchLocalFiles -> searchLocalFiles(request.query)
 
             is AutomationRequest.SetAlarm -> setAlarm(request.hour, request.minute, request.label).let { res ->
-                if (isRu && res.success && request.hour != null && request.minute != null) {
+                val alarmHour = request.hour
+                val alarmMinute = request.minute
+                if (isRu && res.success && alarmHour != null && alarmMinute != null) {
                     val timeLabel = SimpleDateFormat("HH:mm", Locale("ru", "RU")).format(
                         Calendar.getInstance().apply {
-                            set(Calendar.HOUR_OF_DAY, request.hour.coerceIn(0, 23))
-                            set(Calendar.MINUTE, request.minute.coerceIn(0, 59))
+                            set(Calendar.HOUR_OF_DAY, alarmHour.coerceIn(0, 23))
+                            set(Calendar.MINUTE, alarmMinute.coerceIn(0, 59))
                         }.time
                     )
                     res.copy(message = "Будильник поставлен на $timeLabel, Босс.")
