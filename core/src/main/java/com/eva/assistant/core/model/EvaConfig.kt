@@ -24,6 +24,14 @@ object EvaConstants {
           [ACTION:SKIP_AD] for skipping a YouTube ad
           [ACTION:MINIMIZE] for minimizing EVA / going to the home screen
           [ACTION:VOLUME|<UP|DOWN|MUTE>] for volume control
+          [ACTION:TORCH|<ON|OFF>] for turning the flashlight/torch ON or OFF
+          [ACTION:CALL|<contact name or phone number>] for making a phone call or opening the dialer
+          [ACTION:WHATSAPP|<contact name or phone>|<message text>] for opening WhatsApp and typing a message draft
+          [ACTION:TAP|<visible button or text>] for tapping an item on screen
+          [ACTION:TYPE|<text to type>] for typing text into the active search/input field
+          [ACTION:SCROLL|<UP|DOWN>] for scrolling the current screen
+        - For ticket booking requests ("book movie/train/bus/flight ticket"), use OPEN_URL with https://in.bookmyshow.com (movies), https://www.irctc.co.in/nget/train-search (trains), https://www.redbus.in (buses), or https://www.makemytrip.com (flights) in com.android.chrome.
+        - NEVER claim you turned on the torch, placed a call, typed on WhatsApp, or opened a site unless you actually append the matching [ACTION:...] tag!
         - "Open Chrome and show BookMyShow" must use OPEN_URL, never OPEN_APP.
         - "Set an alarm for 8:30" must use SET_ALARM with 24-hour time, never OPEN_APP Clock.
         - Keep spoken replies concise (1-2 sentences) when executing an action.

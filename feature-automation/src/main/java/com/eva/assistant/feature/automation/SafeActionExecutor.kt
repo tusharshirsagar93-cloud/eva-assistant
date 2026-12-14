@@ -5,10 +5,13 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.AlarmClock
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -153,22 +156,7 @@ class SafeActionExecutor @Inject constructor(
 
             is AutomationRequest.AccessibilityAction -> runAccessibilityCommand(request.command)
 
-            is AutomationRequest.DraftWhatsApp -> {
-                if (!userConfirmed) {
-                    val target = request.recipient ?: "a WhatsApp contact"
-                    return AutomationExecutionResult(
-                        success = false,
-                        message = if (isRu) {
-                            "Подтвердите, Босс: открыть WhatsApp с текстом \"${request.message}\"?"
-                        } else {
-                            "Please confirm, Boss: open WhatsApp to draft \"${request.message}\" for $target?"
-                        },
-                        requiresConfirmation = true,
-                        pendingRequest = request
-                    )
-                }
-                draftWhatsApp(request.message)
-            }
+            is AutomationRequest.DraftWhatsApp -> draftWhatsApp(request.recipient, request.message)
 
             is AutomationRequest.SearchLocalFiles -> searchLocalFiles(request.query)
 
@@ -204,6 +192,10 @@ class SafeActionExecutor @Inject constructor(
             }
 
             is AutomationRequest.SetConnectionMode -> setConnectionMode(request.mode)
+            is AutomationRequest.SetTorch -> setTorch(request.enabled, isRu)
+            is AutomationRequest.MakeCall -> makeCall(request.target, isRu)
+            is AutomationRequest.TypeOnScreen -> typeOnScreen(request.text, request.intoHint)
+            is AutomationRequest.ReadScreen -> readCurrentScreen()
         }
     }
 
@@ -649,11 +641,215 @@ class SafeActionExecutor @Inject constructor(
         }
     }
 
-    private fun draftWhatsApp(message: String): AutomationExecutionResult {
+    private fun setTorch(enabled: Boolean, isRu: Boolean): AutomationExecutionResult {
+        val camManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return AutomationExecutionResult(false, "Camera hardware is not available on this device, Boss.")
+        val torchCameraId = runCatching {
+            camManager.cameraIdList.firstOrNull { id ->
+                val chars = camManager.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val lens = chars.get(CameraCharacteristics.LENS_FACING)
+                hasFlash && lens == CameraCharacteristics.LENS_FACING_BACK
+            } ?: camManager.cameraIdList.firstOrNull { id ->
+                camManager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull()
+        if (torchCameraId == null) {
+            return AutomationExecutionResult(false, "No flashlight hardware found on this device, Boss.")
+        }
+        return runCatching {
+            camManager.setTorchMode(torchCameraId, enabled)
+            val msg = when {
+                isRu && enabled -> "Фонарик включён, Босс."
+                isRu && !enabled -> "Фонарик выключен, Босс."
+                enabled -> "Torch ON hai, Boss."
+                else -> "Torch OFF kar diya, Boss."
+            }
+            AutomationExecutionResult(true, msg)
+        }.getOrElse { e ->
+            AutomationExecutionResult(false, "Torch toggle failed (${e.localizedMessage ?: "camera busy"}), Boss.")
+        }
+    }
+
+    private fun typeOnScreen(text: String, intoHint: String?): AutomationExecutionResult {
+        if (!EvaAccessibilityBridge.isConnected.value) {
+            return AutomationExecutionResult(
+                false,
+                "EVA Accessibility Service is off, Boss. Enable it in Settings to type on screen."
+            )
+        }
+        val ok = EvaAccessibilityBridge.performTask(AccessibilityTask.TypeText(text, intoHint))
+        return if (ok) {
+            AutomationExecutionResult(true, "Typed "$text" on screen, Boss.")
+        } else {
+            AutomationExecutionResult(false, "Couldn't find a text input box on screen, Boss.")
+        }
+    }
+
+    private fun readCurrentScreen(): AutomationExecutionResult {
+        if (!EvaAccessibilityBridge.isConnected.value) {
+            return AutomationExecutionResult(
+                false,
+                "EVA Accessibility Service is off, Boss. Enable it in Settings to read the screen."
+            )
+        }
+        val text = EvaAccessibilityBridge.captureScreen(3_500)
+        return if (text.isBlank()) {
+            AutomationExecutionResult(false, "Screen text couldn't be read right now, Boss.")
+        } else {
+            AutomationExecutionResult(true, "On screen: ${text.take(600)}")
+        }
+    }
+
+    private fun extractDirectPhoneNumber(raw: String): String? {
+        val cleaned = raw.trim().replace(Regex("[\\s\\-()]"), "")
+        val digits = cleaned.filter { it.isDigit() }
+        return if (digits.length >= 3 && cleaned.all { it.isDigit() || it == "+"[0] }) cleaned else null
+    }
+
+    private fun lookupContactPhone(name: String): Pair<String, String>? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        val q = name.trim()
+        if (q.isEmpty()) return null
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        return runCatching {
+            var exact: Pair<String, String>? = null
+            var partial: Pair<String, String>? = null
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$q%"),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    val displayName = cursor.getString(nameIdx).orEmpty()
+                    val num = cursor.getString(numIdx).orEmpty().trim()
+                    if (num.isNotEmpty()) {
+                        if (displayName.equals(q, ignoreCase = true)) {
+                            exact = displayName to num
+                            break
+                        } else if (partial == null) {
+                            partial = displayName to num
+                        }
+                    }
+                }
+            }
+            exact ?: partial
+        }.getOrNull()
+    }
+
+    private fun makeCall(target: String, isRu: Boolean): AutomationExecutionResult {
+        val cleanTarget = target.trim()
+        if (cleanTarget.isEmpty()) {
+            return AutomationExecutionResult(false, "Please tell me the contact name or phone number to call, Boss.")
+        }
+        val directNumber = extractDirectPhoneNumber(cleanTarget)
+        val hasContactsPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+        val resolved = if (directNumber != null) {
+            cleanTarget to directNumber
+        } else {
+            if (!hasContactsPerm) {
+                return AutomationExecutionResult(
+                    false,
+                    "Contacts permission needed to call "$cleanTarget", Boss. Settings > Permissions > Phone & Contacts grant karo."
+                )
+            }
+            lookupContactPhone(cleanTarget)
+                ?: return AutomationExecutionResult(
+                    false,
+                    "Contact "$cleanTarget" phonebook mein nahi mila, Boss."
+                )
+        }
+
+        val (label, number) = resolved
+        val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
+            PackageManager.PERMISSION_GRANTED
+        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:${Uri.encode(number)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            val msg = when {
+                isRu && hasCallPerm -> "Звоню $label ($number), Босс."
+                isRu -> "Открываю набор номера $label ($number), Босс."
+                hasCallPerm -> "Calling $label ($number), Boss."
+                else -> "Dialer khol diya $label ($number) ke liye, Boss. (Direct call ke liye Settings mein Phone permission do.)"
+            }
+            AutomationExecutionResult(true, msg)
+        }.getOrElse {
+            AutomationExecutionResult(false, "Couldn't start the call to $label, Boss.")
+        }
+    }
+
+    private fun draftWhatsApp(recipient: String?, message: String): AutomationExecutionResult {
+        val target = recipient?.trim().takeIf { !it.isNullOrBlank() }
+        val msgText = message.trim()
+        if (target != null) {
+            val directNum = extractDirectPhoneNumber(target)
+            val phoneRaw = directNum ?: lookupContactPhone(target)?.second
+            if (phoneRaw != null) {
+                var digits = phoneRaw.filter { it.isDigit() }
+                if (digits.length == 10) digits = "91$digits"
+                if (digits.length >= 10) {
+                    val encodedMsg = if (msgText.isNotEmpty()) "&text=${Uri.encode(msgText)}" else ""
+                    val url = "https://api.whatsapp.com/send?phone=$digits$encodedMsg"
+                    val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        setPackage("com.whatsapp")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val opened = runCatching { context.startActivity(waIntent) }.isSuccess ||
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        }.isSuccess
+                    if (opened) {
+                        return AutomationExecutionResult(
+                            true,
+                            if (msgText.isNotEmpty()) {
+                                "WhatsApp chat khol ke "$msgText" type kar diya $target ke liye, Boss."
+                            } else {
+                                "Opening WhatsApp chat with $target, Boss."
+                            }
+                        )
+                    }
+                }
+            }
+            if (EvaAccessibilityBridge.isConnected.value) {
+                val ok = EvaAccessibilityBridge.performTask(AccessibilityTask.DraftWhatsApp(target, msgText))
+                if (ok) {
+                    return AutomationExecutionResult(
+                        true,
+                        "WhatsApp mein "$target" search karke message type kar rahi hoon, Boss."
+                    )
+                }
+            }
+            if (directNum == null && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return AutomationExecutionResult(
+                    false,
+                    ""$target" ke liye Settings > Permissions > Phone & Contacts ya Accessibility ON karo, Boss."
+                )
+            }
+        }
+
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             `package` = "com.whatsapp"
-            putExtra(Intent.EXTRA_TEXT, message)
+            putExtra(Intent.EXTRA_TEXT, msgText)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {

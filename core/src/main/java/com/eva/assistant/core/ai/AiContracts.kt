@@ -82,6 +82,10 @@ sealed class AutomationRequest {
     data object TellDate : AutomationRequest()
     data class ReadNotifications(val limit: Int = 8) : AutomationRequest()
     data class SetConnectionMode(val mode: EvaConnectionMode) : AutomationRequest()
+    data class SetTorch(val enabled: Boolean) : AutomationRequest()
+    data class MakeCall(val target: String) : AutomationRequest()
+    data class TypeOnScreen(val text: String, val intoHint: String? = null) : AutomationRequest()
+    data object ReadScreen : AutomationRequest()
 }
 
 /** One verifiable step of a hands-free screen plan. */
@@ -130,6 +134,8 @@ sealed class AccessibilityTask {
     data class RunPlan(val goal: String, val steps: List<ScreenStep>) : AccessibilityTask()
     data class CaptureScreen(val maxChars: Int = 4_000) : AccessibilityTask()
     data object SkipAd : AccessibilityTask()
+    data class TypeText(val text: String, val intoHint: String? = null) : AccessibilityTask()
+    data class DraftWhatsApp(val recipient: String, val message: String) : AccessibilityTask()
 }
 
 enum class VolumeDirection { UP, DOWN, MUTE }

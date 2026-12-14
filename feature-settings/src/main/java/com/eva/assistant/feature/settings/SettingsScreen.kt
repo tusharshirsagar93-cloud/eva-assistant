@@ -96,6 +96,27 @@ fun SettingsScreen(
         )
     }
 
+    var hasPhonePerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    var hasContactsPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val phoneContactsPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        hasPhonePerm = results[Manifest.permission.CALL_PHONE] ?: hasPhonePerm
+        hasContactsPerm = results[Manifest.permission.READ_CONTACTS] ?: hasContactsPerm
+    }
+
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -585,6 +606,26 @@ fun SettingsScreen(
                                 onClick = {
                                     if (!hasMicPerm) {
                                         micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.fromParts("package", context.packageName, null)
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                }
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            ClickableSettingRow(
+                                title = "Phone & Contacts (Call & WhatsApp)",
+                                value = if (hasPhonePerm && hasContactsPerm) "Granted" else "Tap to Grant",
+                                onClick = {
+                                    if (!hasPhonePerm || !hasContactsPerm) {
+                                        phoneContactsPermLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.CALL_PHONE,
+                                                Manifest.permission.READ_CONTACTS
+                                            )
+                                        )
                                     } else {
                                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                             data = Uri.fromParts("package", context.packageName, null)

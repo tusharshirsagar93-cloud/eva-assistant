@@ -350,7 +350,7 @@ class VoiceViewModel @Inject constructor(
                         ?: AutomationRequest.OpenApp("YouTube")
                     "skip_ad" -> AutomationRequest.SkipAd
                     "go_home" -> AutomationRequest.AccessibilityAction(AccessibilityCommand.GO_HOME)
-                    "adjust_volume" -> when (args.optString("direction").uppercase()) {
+                    "adjust_volume" -> when (args.optString("direction").uppercase(java.util.Locale.ROOT)) {
                         "UP" -> AutomationRequest.AdjustVolume(VolumeDirection.UP)
                         "DOWN" -> AutomationRequest.AdjustVolume(VolumeDirection.DOWN)
                         "MUTE" -> AutomationRequest.AdjustVolume(VolumeDirection.MUTE)
@@ -386,6 +386,28 @@ class VoiceViewModel @Inject constructor(
                     "open_car_mode" -> {
                         shouldOpenCarMode.value = true
                         AutomationRequest.OpenCarMode
+                    }
+                    "set_torch" -> {
+                        val raw = args.optString("enabled").trim().lowercase(java.util.Locale.ROOT)
+                        val enabled = raw != "false" && raw != "off" && raw != "0"
+                        AutomationRequest.SetTorch(enabled)
+                    }
+                    "make_call" -> args.optString("target").trim().takeIf { it.isNotBlank() }?.let {
+                        AutomationRequest.MakeCall(it)
+                    }
+                    "draft_whatsapp" -> {
+                        val recipient = args.optString("recipient").trim().takeIf { it.isNotBlank() }
+                        val message = args.optString("message").trim()
+                        AutomationRequest.DraftWhatsApp(recipient = recipient, message = message)
+                    }
+                    "tap_on_screen" -> args.optString("target").trim().takeIf { it.isNotBlank() }?.let {
+                        AutomationRequest.TapOnScreen(it)
+                    }
+                    "type_on_screen" -> args.optString("text").trim().takeIf { it.isNotBlank() }?.let {
+                        AutomationRequest.TypeOnScreen(
+                            text = it,
+                            intoHint = args.optString("field_hint").trim().takeIf { h -> h.isNotBlank() }
+                        )
                     }
                     else -> null
                 }
@@ -553,14 +575,21 @@ class VoiceViewModel @Inject constructor(
                         }
                         is EvaAiRouter.RouteEvent.Completed -> {
                             val parsed = EvaActionTagParser.parse(event.text)
+                            var lastFailure: String? = null
                             parsed.actions.forEach { action ->
                                 if (action is AutomationRequest.OpenCarMode) {
                                     shouldOpenCarMode.value = true
                                 }
-                                actionExecutor.execute(action, userConfirmed = false)
+                                val res = actionExecutor.execute(action, userConfirmed = false)
+                                if (!res.success && res.message.isNotBlank()) {
+                                    lastFailure = res.message
+                                }
                             }
-                            val reply = parsed.text.ifBlank {
-                                if (parsed.actions.isNotEmpty()) "Done, Boss." else event.text
+                            val reply = when {
+                                lastFailure != null -> lastFailure.orEmpty()
+                                parsed.text.isNotBlank() -> parsed.text
+                                parsed.actions.isNotEmpty() -> "Done, Boss."
+                                else -> event.text
                             }
                             speakAndRecord(
                                 convId,

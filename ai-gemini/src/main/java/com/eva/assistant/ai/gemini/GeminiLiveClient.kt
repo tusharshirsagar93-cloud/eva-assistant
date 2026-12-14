@@ -172,7 +172,7 @@ class GeminiLiveClient @Inject constructor(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!isSessionActive.get()) return
-                if (!setupCompleted.get() && allowRetryFallback && code !in listOf(1008, 4001, 4003)) {
+                if (!setupCompleted.get() && allowRetryFallback && code !in listOf(4001, 4003)) {
                     connectWebSocket(
                         apiKey = apiKey,
                         model = fallbackModel,
@@ -479,6 +479,9 @@ class GeminiLiveClient @Inject constructor(
             When the user asks to perform a device action (open an app, open a website, set an alarm, close an app, navigate on Google Maps, play a song/video on YouTube, skip a YouTube ad, minimize EVA/go home, change volume, open settings, save a note, set a reminder, read notifications, or open Car Mode), ALWAYS call the matching tool immediately and then confirm briefly.
 "Chrome mein BookMyShow kholo" means open_url with https://in.bookmyshow.com and browser_package com.android.chrome, never open_app Chrome alone.
 "8:30 ka alarm lagao" means set_alarm with hour 8 and minute 30, never open_app Clock.
+"Torch on karo" / "flashlight jalao" means set_torch(enabled=true). Never claim you turned on the torch without calling set_torch.
+"Call Rahul" / "9876543210 pe call karo" means make_call(target=...).
+"WhatsApp pe Rahul ko message type karo hi" means draft_whatsapp(recipient="Rahul", message="hi").
         """.trimIndent()
 
         val toolsArray = JSONArray().apply {
@@ -498,6 +501,11 @@ class GeminiLiveClient @Inject constructor(
                     put(fnDecl("open_url", "Open a website URL in a browser", mapOf("url" to "Full https URL", "browser_package" to "Optional browser package, usually com.android.chrome")))
                     put(fnDecl("read_notifications", "Read the latest device notifications aloud", emptyMap()))
                     put(fnDecl("open_car_mode", "Switch EVA into hands-free Car Mode", emptyMap()))
+                    put(fnDecl("set_torch", "Turn the phone flashlight/torch ON or OFF", mapOf("enabled" to "true to turn torch ON, false to turn OFF")))
+                    put(fnDecl("make_call", "Call a saved contact by name or dial a phone number", mapOf("target" to "Contact name or phone number")))
+                    put(fnDecl("draft_whatsapp", "Open a WhatsApp chat and pre-fill a draft message without auto-sending", mapOf("recipient" to "Contact name or phone number", "message" to "Message text to type")))
+                    put(fnDecl("tap_on_screen", "Tap a visible button or text on the current screen", mapOf("target" to "Visible label text to tap")))
+                    put(fnDecl("type_on_screen", "Type text into a field on the current screen", mapOf("text" to "Text to type", "field_hint" to "Optional field label")))
                 })
             })
         }

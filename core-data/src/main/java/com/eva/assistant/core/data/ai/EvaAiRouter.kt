@@ -98,22 +98,18 @@ class EvaAiRouter @Inject constructor(
                         is CloudOutcome.Failed -> {
                             send(RouteEvent.Reset)
                             val local = askTermux(prompt, prefs, detected.code, concise)
-                            if (local != null) {
+                            if (local != null && !local.text.contains("GGUF", ignoreCase = true)) {
                                 send(local)
                                 return@channelFlow
                             }
-                            if (localReachable) {
-                                sendOfflineFallback(prompt, language, localModeActive = true)
-                            } else {
-                                send(
-                                    RouteEvent.Completed(
-                                        text = cloudResult.message,
-                                        isOffline = false,
-                                        modelUsed = "Gemini Error",
-                                        usedCloud = false
-                                    )
+                            send(
+                                RouteEvent.Completed(
+                                    text = cloudResult.message,
+                                    isOffline = false,
+                                    modelUsed = "Gemini Error",
+                                    usedCloud = false
                                 )
-                            }
+                            )
                             return@channelFlow
                         }
                     }
@@ -155,7 +151,7 @@ class EvaAiRouter @Inject constructor(
                         send(RouteEvent.Reset)
                         if (!online) {
                             val local = askTermux(prompt, prefs, detected.code, concise)
-                            if (local != null) {
+                            if (local != null && !local.text.contains("GGUF", ignoreCase = true)) {
                                 send(local)
                                 return@channelFlow
                             }

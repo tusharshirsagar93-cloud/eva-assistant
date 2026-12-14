@@ -86,6 +86,35 @@ object EvaActionTagParser {
 
             "OPEN_URL", "OPEN_WEBSITE", "BROWSE" -> parseUrlArg(arg)
 
+            "TORCH", "FLASHLIGHT", "SET_TORCH" -> {
+                val enabled = !arg.equals("OFF", ignoreCase = true) && !arg.equals("FALSE", ignoreCase = true)
+                AutomationRequest.SetTorch(enabled)
+            }
+
+            "CALL", "MAKE_CALL", "PHONE_CALL", "DIAL" ->
+                if (arg.isNotBlank()) AutomationRequest.MakeCall(arg) else null
+
+            "WHATSAPP", "DRAFT_WHATSAPP" -> parseWhatsAppArg(arg)
+
+            "TAP", "TAP_TEXT", "CLICK" ->
+                if (arg.isNotBlank()) AutomationRequest.TapOnScreen(arg) else null
+
+            "TYPE", "TYPE_TEXT" -> {
+                val parts = arg.split("|", limit = 2)
+                if (parts.size == 2 && parts[1].isNotBlank()) {
+                    AutomationRequest.TypeOnScreen(text = parts[1].trim(), intoHint = parts[0].trim())
+                } else if (arg.isNotBlank()) {
+                    AutomationRequest.TypeOnScreen(text = arg)
+                } else null
+            }
+
+            "SCROLL" -> when (arg.uppercase(Locale.ROOT)) {
+                "UP" -> AutomationRequest.AccessibilityAction(AccessibilityCommand.SCROLL_UP)
+                else -> AutomationRequest.AccessibilityAction(AccessibilityCommand.SCROLL_DOWN)
+            }
+
+            "READ_SCREEN", "SCREEN" -> AutomationRequest.ReadScreen
+
             else -> null
         }
     }
@@ -93,6 +122,18 @@ object EvaActionTagParser {
     /**
      * Accepts "[ACTION:SET_ALARM|08:30]", "|8:30|Doctor", "8:30 PM", or untimed "|label".
      */
+    fun parseWhatsAppArg(arg: String): AutomationRequest.DraftWhatsApp? {
+        if (arg.isBlank()) return null
+        val parts = arg.split("|", limit = 2)
+        return if (parts.size == 2) {
+            val recipient = parts[0].trim().ifBlank { null }
+            val msg = parts[1].trim().ifBlank { "Hello" }
+            AutomationRequest.DraftWhatsApp(recipient, msg)
+        } else {
+            AutomationRequest.DraftWhatsApp(null, arg.trim())
+        }
+    }
+
     fun parseAlarmArg(arg: String): AutomationRequest.SetAlarm {
         if (arg.isBlank()) return AutomationRequest.SetAlarm(null, null, null)
         val parts = arg.split("|")
@@ -165,6 +206,9 @@ object EvaActionTagParser {
         is AutomationRequest.OpenApp -> "Opening ${action.appName}, Boss."
         is AutomationRequest.NavigateTo -> "Starting navigation, Boss."
         is AutomationRequest.PlayYouTube -> "Playing on YouTube, Boss."
+        is AutomationRequest.SetTorch -> if (action.enabled) "Torch is ON, Boss." else "Torch is OFF, Boss."
+        is AutomationRequest.MakeCall -> "Calling ${action.target}, Boss."
+        is AutomationRequest.DraftWhatsApp -> "Opening WhatsApp draft, Boss."
         else -> "Done, Boss."
     }
 }

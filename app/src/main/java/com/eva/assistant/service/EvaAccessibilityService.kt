@@ -95,6 +95,14 @@ class EvaAccessibilityService : AccessibilityService() {
                 EvaAccessibilityBridge.publishScreenText(text)
                 true
             }
+            is AccessibilityTask.TypeText -> {
+                serviceScope.launch { typeTextIntoFocusedField(task.text, task.intoHint) }
+                true
+            }
+            is AccessibilityTask.DraftWhatsApp -> {
+                serviceScope.launch { executeWhatsAppDraft(task.recipient, task.message) }
+                true
+            }
         }
     }
 
@@ -413,6 +421,74 @@ class EvaAccessibilityService : AccessibilityService() {
     // =====================================================================
     // Existing YouTube / recents automation
     // =====================================================================
+
+    private suspend fun executeWhatsAppDraft(recipient: String, message: String) {
+        val launched = openAppForPlan("WhatsApp", "com.whatsapp") ||
+            openAppForPlan("WhatsApp Business", "com.whatsapp.w4b")
+        if (!launched) return
+
+        var ready = false
+        for (i in 0 until 16) {
+            delay(250L)
+            val pkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+            if (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") {
+                ready = true
+                break
+            }
+        }
+        if (!ready) return
+        delay(450L)
+
+        // Ensure we are on WhatsApp main search or contact search
+        val root1 = rootInActiveWindow ?: return
+        var searchField = findEditable(root1)
+        if (searchField == null) {
+            val searchBtn = findNodeByIdContains(root1, "menuitem_search")
+                ?: findNodeByDescriptionContains(root1, "Search")
+                ?: findNodeByText(root1, "Search")
+            if (searchBtn != null) {
+                clickNodeOrParent(searchBtn)
+                delay(550L)
+                searchField = rootInActiveWindow?.let { findEditable(it) }
+            }
+        }
+
+        if (searchField != null) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, recipient)
+            }
+            searchField.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            searchField.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            delay(1100L)
+        }
+
+        // Tap first matching contact row below the search bar
+        val root2 = rootInActiveWindow ?: return
+        val matchNode = findNodeMatchingPredicate(root2) { node ->
+            val txt = node.text?.toString().orEmpty()
+            val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+            node.isVisibleToUser &&
+                !isEditable(node) &&
+                txt.contains(recipient, ignoreCase = true) &&
+                (id.contains("contact") || id.contains("name") || id.contains("row") || id.contains("title") || txt.length <= 60)
+        } ?: findNodeByText(root2, recipient)
+
+        if (matchNode != null && clickNodeOrParent(matchNode)) {
+            delay(750L)
+            if (message.isNotBlank()) {
+                val root3 = rootInActiveWindow ?: return
+                val entry = findNodeByIdContains(root3, "entry")
+                    ?: findEditable(root3)
+                if (entry != null) {
+                    val msgArgs = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, message)
+                    }
+                    entry.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    entry.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, msgArgs)
+                }
+            }
+        }
+    }
 
     private suspend fun executePlayYouTube(query: String) {
         val launchIntent = packageManager.getLaunchIntentForPackage("com.google.android.youtube")

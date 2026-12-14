@@ -148,6 +148,17 @@ class LocalCommandProcessor @Inject constructor(
                 }
             }
 
+            else -> null
+        }?.let { return it }
+
+        parseTorchCommand(lower)?.let { return it }
+        parseCallCommand(cleaned, lower)?.let { return it }
+        parseWhatsAppCommand(cleaned, lower)?.let { return it }
+        parseScreenPlanCommand(cleaned, lower)?.let { return it }
+        parseTicketBookingCommand(lower)?.let { return it }
+        parseOpenUrlCommand(cleaned, lower)?.let { return it }
+
+        return when {
             lower.contains("open my settings") || lower.contains("open settings") ||
                 lower.contains("settings kholo") || lower.contains("सेटिंग्स खोलो") ||
                 lower.contains("открой настройки") || lower == "настройки" -> {
@@ -176,6 +187,14 @@ class LocalCommandProcessor @Inject constructor(
                     .replace(Regex("(?i)(^tap\\s+|^click\\s+|\\s+dabao$)"), "")
                     .trim()
                 if (target.isNotEmpty()) AutomationRequest.TapOnScreen(target) else null
+            }
+
+            (lower.startsWith("type ") || lower.endsWith(" type karo") || lower.endsWith(" likho")) &&
+                !lower.contains("whatsapp") && !lower.contains("note") -> {
+                val text = cleaned
+                    .replace(Regex("(?i)(^type\\s+|\\s+type\\s+karo$|\\s+likho$)"), "")
+                    .trim()
+                if (text.isNotEmpty()) AutomationRequest.TypeOnScreen(text) else null
             }
 
             lower.contains("increase") && lower.contains("volume") ||
@@ -210,14 +229,7 @@ class LocalCommandProcessor @Inject constructor(
                 AutomationRequest.CreateReminder(title = title)
             }
 
-            (lower.contains("whatsapp") || lower.contains("ватсап")) &&
-                (lower.contains("draft") || lower.contains("message") || lower.contains("send") || lower.contains("напиши") || lower.contains("сообщение") || lower.contains("отправь")) -> {
-                val msg = cleaned
-                    .replace(Regex("(?i)(draft a whatsapp message|whatsapp message|send whatsapp|напиши в ватсап|отправь в ватсап|сообщение в ватсап|ватсап)[:\\s]*"), "")
-                    .trim()
-                    .ifBlank { "Hello from EVA" }
-                AutomationRequest.DraftWhatsApp(recipient = null, message = msg)
-            }
+            // WhatsApp drafting handled by parseWhatsAppCommand above
 
             lower.startsWith("search for ") || lower.startsWith("search ") ||
                 lower.contains("google search") || lower.endsWith(" search karo") ||
@@ -443,6 +455,111 @@ class LocalCommandProcessor @Inject constructor(
             "ka", "ki", "ke", "ko", "mein", "me", "par", "baje", "bajay",
             "the", "for", "please", "mere", "mera", "meri", "liye", "mujhe", "set", "на", "в"
         )
+    }
+
+    private fun parseTorchCommand(lower: String): AutomationRequest.SetTorch? {
+        val mentionsTorch = lower.contains("torch") || lower.contains("trouch") ||
+            lower.contains("toruch") || lower.contains("flashlight") ||
+            lower.contains("flash light") || lower.contains("टॉर्च") ||
+            lower.contains("फ्लैशलाइट") || lower.contains("фонарик")
+        if (!mentionsTorch) return null
+
+        val wantsOff = Regex(
+            "(?i)(^|\\s)(off|band|bujhao|disable|stop|close|vykluch|выключи|выкл|बंद|बुझाओ)(\\s|$)"
+        ).containsMatchIn(lower)
+        val wantsOn = Regex(
+            "(?i)(^|\\s)(on|chalu|jalao|jalo|enable|start|open|karo|kar|kardo|vkluch|включи|вкл|चालू|जलाओ|ऑन)(\\s|$)"
+        ).containsMatchIn(lower)
+        if (!wantsOff && !wantsOn) return null
+        return AutomationRequest.SetTorch(enabled = !wantsOff)
+    }
+
+    private fun parseCallCommand(cleaned: String, lower: String): AutomationRequest.MakeCall? {
+        if (lower.contains("whatsapp") || lower.contains("ватсап") ||
+            lower.contains("alarm") || lower.contains("torch")
+        ) return null
+
+        val hasCallIntent = lower.startsWith("call ") || lower.startsWith("dial ") ||
+            lower.contains("ko call") || lower.contains("ko phone") ||
+            lower.contains("call karo") || lower.contains("call kar") ||
+            lower.contains("call lagao") || lower.contains("phone lagao") ||
+            lower.contains("कॉल करो") || lower.contains("फोन लगाओ") ||
+            lower.startsWith("позвони ") || lower.startsWith("набери ")
+        if (!hasCallIntent) return null
+
+        val target = cleaned
+            .replace(
+                Regex(
+                    "(?i)(\\bplease\\b|\\bek\\s+kaam\\s+karo\\b|\\babhi\\b|\\bmujhe\\b|\\bmere\\b|\\bcall\\s+karo\\b|\\bcall\\s+kar\\s+do\\b|\\bcall\\s+kar\\b|\\bcall\\s+lagao\\b|\\bphone\\s+lagao\\b|\\bphone\\s+karo\\b|\\bphone\\s+call\\b|\\bcall\\b|\\bdial\\b|\\bko\\b|\\bpar\\b|\\bpe\\b|\\bto\\b|\\bmake\\s+a\\b|कॉल\\s+करो|फोन\\s+लगाओ|को|позвони|набери)"
+                ),
+                " "
+            )
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        return if (target.isNotBlank()) AutomationRequest.MakeCall(target) else AutomationRequest.MakeCall("")
+    }
+
+    private fun parseWhatsAppCommand(cleaned: String, lower: String): AutomationRequest.DraftWhatsApp? {
+        if (!lower.contains("whatsapp") && !lower.contains("whatsap") && !lower.contains("ватсап")) {
+            return null
+        }
+        val hasMsgIntent = lower.contains("message") || lower.contains("msg") ||
+            lower.contains("type") || lower.contains("likho") || lower.contains("likh") ||
+            lower.contains("bhejo") || lower.contains("send") || lower.contains("draft") ||
+            lower.contains("напиши") || lower.contains("сообщение") || lower.contains("отправь")
+        if (!hasMsgIntent) return null
+
+        var recipient: String? = null
+        var msg = cleaned
+
+        val koMatch = Regex("(?i)^(.*?)\\s+ko\\s+(.+)$").find(cleaned)
+        if (koMatch != null) {
+            val candRecipient = koMatch.groupValues[1]
+                .replace(Regex("(?i)\\b(whatsapp|whatsap|pe|par|mein|me|open\\s+karke|khol\\s+ke|ek|please|send|draft|message|msg|to)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (candRecipient.isNotBlank()) {
+                recipient = candRecipient
+                msg = koMatch.groupValues[2]
+            }
+        } else {
+            val toMatch = Regex("(?i)\\bto\\s+([A-Za-z0-9+._\\- ]{2,28}?)\\s+(?:saying|that|ki|message|msg|likho|type|bhejo)\\s+(.+)$").find(cleaned)
+            if (toMatch != null) {
+                recipient = toMatch.groupValues[1].trim()
+                msg = toMatch.groupValues[2].trim()
+            }
+        }
+
+        msg = msg
+            .replace(Regex("(?i)(\\b(?:whatsapp|whatsap|par|pe|mein|me|message|msg|draft|send|type|likho|likh|bhejo|karo|kar\\s+do|kar|ki|that|saying|khol\\s+ke|open\\s+karke|please)\\b|ватсап|напиши\\s+в|отправь\\s+в|сообщение\\s+в)"), " ")
+            .replace(Regex("^[:\\s,\\-]+|[:\\s,\\-]+$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { "Hello" }
+
+        return AutomationRequest.DraftWhatsApp(recipient = recipient?.takeIf { it.isNotBlank() }, message = msg)
+    }
+
+    private fun parseTicketBookingCommand(lower: String): AutomationRequest.OpenUrl? {
+        val mentionsTicket = lower.contains("ticket") || lower.contains("टिकट") || lower.contains("билет") ||
+            ((lower.contains("book") || lower.contains("बुक")) &&
+                (lower.contains("movie") || lower.contains("train") || lower.contains("bus") ||
+                    lower.contains("flight") || lower.contains("show") || lower.contains("browser") ||
+                    lower.contains("chrome")))
+        if (!mentionsTicket) return null
+
+        val targetUrl = when {
+            lower.contains("train") || lower.contains("irctc") || lower.contains("rail") || lower.contains("confirmtkt") ->
+                "https://www.irctc.co.in/nget/train-search"
+            lower.contains("bus") || lower.contains("redbus") || lower.contains("abhibus") ->
+                "https://www.redbus.in"
+            lower.contains("flight") || lower.contains("plane") || lower.contains("makemytrip") ||
+                lower.contains("goibibo") || lower.contains("ixigo") || lower.contains("easemytrip") ->
+                "https://www.makemytrip.com"
+            else -> "https://in.bookmyshow.com"
+        }
+        return AutomationRequest.OpenUrl(targetUrl, EvaUrlResolver.CHROME_PACKAGE)
     }
 
     private fun parseNotificationCommand(lower: String): AutomationRequest.ReadNotifications? {

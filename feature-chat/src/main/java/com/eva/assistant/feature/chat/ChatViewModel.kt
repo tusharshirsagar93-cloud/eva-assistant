@@ -172,16 +172,24 @@ class ChatViewModel @Inject constructor(
                             streamingText.value = ""
                             val parsed = EvaActionTagParser.parse(event.text)
                             var confirmation: AutomationExecutionResult? = null
+                            var lastFailure: AutomationExecutionResult? = null
                             parsed.actions.forEach { action ->
                                 val result = actionExecutor.execute(action, userConfirmed = false)
-                                if (result.requiresConfirmation) confirmation = result
+                                if (result.requiresConfirmation) {
+                                    confirmation = result
+                                } else if (!result.success) {
+                                    lastFailure = result
+                                }
                             }
                             if (confirmation?.pendingRequest != null) {
                                 pendingConfirmation.value = confirmation?.pendingRequest
                                 pendingConfirmationPrompt.value = confirmation?.message.orEmpty()
                             }
-                            val reply = parsed.text.ifBlank {
-                                confirmation?.message ?: if (parsed.actions.isNotEmpty()) "Done, Boss." else event.text
+                            val reply = when {
+                                lastFailure != null && confirmation == null -> lastFailure?.message.orEmpty()
+                                parsed.text.isNotBlank() -> parsed.text
+                                else -> confirmation?.message
+                                    ?: if (parsed.actions.isNotEmpty()) "Done, Boss." else event.text
                             }
                             dataRepository.addMessage(
                                 ChatMessage(
