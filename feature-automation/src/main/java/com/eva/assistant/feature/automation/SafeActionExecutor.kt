@@ -680,7 +680,7 @@ class SafeActionExecutor @Inject constructor(
         }
         val ok = EvaAccessibilityBridge.performTask(AccessibilityTask.TypeText(text, intoHint))
         return if (ok) {
-            AutomationExecutionResult(true, "Typed "$text" on screen, Boss.")
+            AutomationExecutionResult(true, "Typed '$text' on screen, Boss.")
         } else {
             AutomationExecutionResult(false, "Couldn't find a text input box on screen, Boss.")
         }
@@ -704,7 +704,7 @@ class SafeActionExecutor @Inject constructor(
     private fun extractDirectPhoneNumber(raw: String): String? {
         val cleaned = raw.trim().replace(Regex("[\\s\\-()]"), "")
         val digits = cleaned.filter { it.isDigit() }
-        return if (digits.length >= 3 && cleaned.all { it.isDigit() || it == "+"[0] }) cleaned else null
+        return if (digits.length >= 3 && cleaned.all { it.isDigit() || it == '+' }) cleaned else null
     }
 
     private fun lookupContactPhone(name: String): Pair<String, String>? {
@@ -762,13 +762,13 @@ class SafeActionExecutor @Inject constructor(
             if (!hasContactsPerm) {
                 return AutomationExecutionResult(
                     false,
-                    "Contacts permission needed to call "$cleanTarget", Boss. Settings > Permissions > Phone & Contacts grant karo."
+                    "Contacts permission needed to call '$cleanTarget', Boss. Settings > Permissions > Phone & Contacts grant karo."
                 )
             }
             lookupContactPhone(cleanTarget)
                 ?: return AutomationExecutionResult(
                     false,
-                    "Contact "$cleanTarget" phonebook mein nahi mila, Boss."
+                    "Contact '$cleanTarget' phonebook mein nahi mila, Boss."
                 )
         }
 
@@ -819,7 +819,7 @@ class SafeActionExecutor @Inject constructor(
                         return AutomationExecutionResult(
                             true,
                             if (msgText.isNotEmpty()) {
-                                "WhatsApp chat khol ke "$msgText" type kar diya $target ke liye, Boss."
+                                "WhatsApp chat khol ke '$msgText' type kar diya $target ke liye, Boss."
                             } else {
                                 "Opening WhatsApp chat with $target, Boss."
                             }
@@ -832,7 +832,7 @@ class SafeActionExecutor @Inject constructor(
                 if (ok) {
                     return AutomationExecutionResult(
                         true,
-                        "WhatsApp mein "$target" search karke message type kar rahi hoon, Boss."
+                        "WhatsApp mein '$target' search karke message type kar rahi hoon, Boss."
                     )
                 }
             }
@@ -841,7 +841,7 @@ class SafeActionExecutor @Inject constructor(
             ) {
                 return AutomationExecutionResult(
                     false,
-                    ""$target" ke liye Settings > Permissions > Phone & Contacts ya Accessibility ON karo, Boss."
+                    "'$target' ke liye Settings > Permissions > Phone & Contacts ya Accessibility ON karo, Boss."
                 )
             }
         }
